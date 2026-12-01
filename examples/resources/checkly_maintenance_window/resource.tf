@@ -15,6 +15,19 @@ resource "checkly_maintenance_window" "maintenance-1" {
   ]
 }
 
+# Repeat a maintenance window on a cron expression: every Saturday at 22:00
+# in New York
+resource "checkly_maintenance_window" "maintenance-cron" {
+  name        = "Weekly deployment"
+  starts_at   = "2028-08-26T22:00:00-04:00"
+  ends_at     = "2028-08-27T00:00:00-04:00"
+  repeat_cron = "0 22 * * 6"
+  timezone    = "America/New_York"
+  tags = [
+    "production"
+  ]
+}
+
 # Show a maintenance window on a status page
 resource "checkly_status_page_service" "api" {
   name = "API"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -85,6 +86,7 @@ func nullMaintenanceWindowModel() MaintenanceWindowResourceModel {
 		EndsAt:               types.StringValue("2099-01-01T10:00:00.000Z"),
 		RepeatUnit:           types.StringNull(),
 		RepeatInterval:       types.Int64Null(),
+		RepeatCron:           types.StringNull(),
 		RepeatEndsAt:         types.StringNull(),
 		Tags:                 types.SetValueMust(types.StringType, []attr.Value{}),
 		Timezone:             types.StringNull(),
@@ -221,6 +223,7 @@ func TestMaintenanceWindowFromModelResetsOmittedAttributes(t *testing.T) {
 	want := map[string]any{
 		"repeatInterval":    nil,
 		"repeatUnit":        nil,
+		"repeatCron":        nil,
 		"repeatEndsAt":      nil,
 		"tags":              []any{},
 		"timezone":          nil,
@@ -448,30 +451,155 @@ func TestMaintenanceWindowRepeatEndsAt(t *testing.T) {
 func TestValidateMaintenanceWindowRepeat(t *testing.T) {
 	t.Parallel()
 	unit := types.StringValue("DAY")
+	noCron := types.StringNull()
+	cron := types.StringValue("0 22 * * 6")
 	cases := map[string]struct {
 		unit     types.String
 		interval types.Int64
+		cron     types.String
 		endsAt   types.String
 		errors   int
 	}{
-		"no repeat":                   {types.StringNull(), types.Int64Null(), types.StringNull(), 0},
-		"interval 0":                  {types.StringNull(), types.Int64Value(0), types.StringValue(""), 0},
-		"repeat":                      {unit, types.Int64Value(2), types.StringValue("2099-12-31"), 0},
-		"interval without unit":       {types.StringNull(), types.Int64Value(1), types.StringNull(), 1},
-		"unit without interval":       {unit, types.Int64Null(), types.StringNull(), 1},
-		"unit with interval 0":        {unit, types.Int64Value(0), types.StringNull(), 1},
-		"ends at without interval":    {types.StringNull(), types.Int64Null(), types.StringValue("2099-12-31"), 1},
-		"unit and ends at, no repeat": {unit, types.Int64Null(), types.StringValue("2099-12-31"), 2},
-		"unknown interval":            {unit, types.Int64Unknown(), types.StringValue("2099-12-31"), 0},
-		"unknown unit":                {types.StringUnknown(), types.Int64Value(1), types.StringNull(), 0},
-		"unknown unit, no interval":   {types.StringUnknown(), types.Int64Null(), types.StringNull(), 0},
-		"unknown ends at":             {types.StringNull(), types.Int64Null(), types.StringUnknown(), 0},
+		"no repeat":                   {types.StringNull(), types.Int64Null(), noCron, types.StringNull(), 0},
+		"interval 0":                  {types.StringNull(), types.Int64Value(0), noCron, types.StringValue(""), 0},
+		"repeat":                      {unit, types.Int64Value(2), noCron, types.StringValue("2099-12-31"), 0},
+		"interval without unit":       {types.StringNull(), types.Int64Value(1), noCron, types.StringNull(), 1},
+		"unit without interval":       {unit, types.Int64Null(), noCron, types.StringNull(), 1},
+		"unit with interval 0":        {unit, types.Int64Value(0), noCron, types.StringNull(), 1},
+		"ends at without interval":    {types.StringNull(), types.Int64Null(), noCron, types.StringValue("2099-12-31"), 1},
+		"unit and ends at, no repeat": {unit, types.Int64Null(), noCron, types.StringValue("2099-12-31"), 2},
+		"unknown interval":            {unit, types.Int64Unknown(), noCron, types.StringValue("2099-12-31"), 0},
+		"unknown unit":                {types.StringUnknown(), types.Int64Value(1), noCron, types.StringNull(), 0},
+		"unknown unit, no interval":   {types.StringUnknown(), types.Int64Null(), noCron, types.StringNull(), 0},
+		"unknown ends at":             {types.StringNull(), types.Int64Null(), noCron, types.StringUnknown(), 0},
+		"cron with ends at":           {types.StringNull(), types.Int64Null(), cron, types.StringValue("2099-12-31"), 0},
+		"unknown cron with ends at":   {types.StringNull(), types.Int64Null(), types.StringUnknown(), types.StringValue("2099-12-31"), 0},
 	}
 	for name, tc := range cases {
 		var diags diag.Diagnostics
-		validateMaintenanceWindowRepeat(tc.unit, tc.interval, tc.endsAt, &diags)
+		validateMaintenanceWindowRepeat(tc.unit, tc.interval, tc.cron, tc.endsAt, &diags)
 		if diags.ErrorsCount() != tc.errors {
 			t.Errorf("%s: got %d errors, want %d: %v", name, diags.ErrorsCount(), tc.errors, diags)
+		}
+	}
+}
+
+func TestMaintenanceWindowRepeatCronValidator(t *testing.T) {
+	t.Parallel()
+	const (
+		fieldsError = "A cron expression has five fields: minute, hour, day of month, month and day of week."
+		minuteError = "A cron schedule starts at most once a day, so its minute must be a single number from 0 to 59."
+		hourError   = "A cron schedule starts at most once a day, so its hour must be a single number from 0 to 23."
+	)
+	// 100 characters once the extra whitespace is collapsed.
+	longest := "59 23 * *  " + strings.Repeat("1,", 44) + "11"
+	cases := map[string]struct {
+		value types.String
+		want  string
+	}{
+		"valid":            {types.StringValue("0 22 * * 6"), ""},
+		"extra whitespace": {types.StringValue("  0\t22  * * 6\n"), ""},
+		"null":             {types.StringNull(), ""},
+		"unknown":          {types.StringUnknown(), ""},
+		"empty":            {types.StringValue(""), fieldsError},
+		"blank":            {types.StringValue("  "), fieldsError},
+		"four fields":      {types.StringValue("0 22 * *"), fieldsError},
+		"six fields":       {types.StringValue("0 0 22 * * 6"), fieldsError},
+		"minute 59":        {types.StringValue("59 22 * * 6"), ""},
+		"minute 60":        {types.StringValue("60 22 * * 6"), minuteError},
+		"minute list":      {types.StringValue("0,30 22 * * 6"), minuteError},
+		"hour 23":          {types.StringValue("0 23 * * 6"), ""},
+		"hour 24":          {types.StringValue("0 24 * * 6"), hourError},
+		"every hour":       {types.StringValue("0 * * * 6"), hourError},
+		"fields first":     {types.StringValue("60 24 * *"), fieldsError},
+		"minute first":     {types.StringValue("60 24 * * 6"), minuteError},
+		"100 characters":   {types.StringValue(longest), ""},
+		"101 characters":   {types.StringValue(longest + "0"), "A cron expression must be at most 100 characters, not counting extra whitespace, got: 101."},
+	}
+	for name, tc := range cases {
+		var resp validator.StringResponse
+		maintenanceWindowRepeatCronValidator{}.ValidateString(context.Background(), validator.StringRequest{
+			Path:        path.Root("repeat_cron"),
+			ConfigValue: tc.value,
+		}, &resp)
+		var got string
+		if resp.Diagnostics.HasError() {
+			got = resp.Diagnostics[0].Detail()
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The schema refuses repeat_cron next to repeat_interval or repeat_unit,
+// which the API rejects.
+func TestMaintenanceWindowRepeatCronConflicts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var schemaResp fwresource.SchemaResponse
+	NewMaintenanceWindowResource().Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	objectType := schemaResp.Schema.Type().TerraformType(ctx).(tftypes.Object)
+	attribute := schemaResp.Schema.Attributes["repeat_cron"].(schema.StringAttribute)
+
+	for name, c := range map[string]struct {
+		values   map[string]tftypes.Value
+		conflict bool
+	}{
+		"cron alone": {map[string]tftypes.Value{}, false},
+		"cron with interval": {map[string]tftypes.Value{
+			"repeat_interval": tftypes.NewValue(tftypes.Number, 1),
+		}, true},
+		"cron with unit": {map[string]tftypes.Value{
+			"repeat_unit": tftypes.NewValue(tftypes.String, "WEEK"),
+		}, true},
+	} {
+		c.values["repeat_cron"] = tftypes.NewValue(tftypes.String, "0 22 * * 6")
+		req := validator.StringRequest{
+			Path:           path.Root("repeat_cron"),
+			PathExpression: path.MatchRoot("repeat_cron"),
+			Config:         tfsdk.Config{Schema: schemaResp.Schema, Raw: objectWith(objectType, c.values)},
+			ConfigValue:    types.StringValue("0 22 * * 6"),
+		}
+		var resp validator.StringResponse
+		for _, v := range attribute.Validators {
+			v.ValidateString(ctx, req, &resp)
+		}
+		if resp.Diagnostics.HasError() != c.conflict {
+			t.Errorf("%s: conflict = %v, diagnostics: %v", name, c.conflict, resp.Diagnostics)
+		}
+	}
+}
+
+// A configured expression with extra whitespace reaches the API normalized
+// and reads back as configured, so it shows no change on the next plan.
+func TestMaintenanceWindowRepeatCron(t *testing.T) {
+	t.Parallel()
+	var diags diag.Diagnostics
+	model := nullMaintenanceWindowModel()
+	model.RepeatCron = types.StringValue(" 0  22 * * 6")
+	window := maintenanceWindowFromModel(context.Background(), &model, &diags)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if window.RepeatCron != "0 22 * * 6" || window.RepeatInterval != 0 || window.RepeatUnit != "" {
+		t.Errorf("window = %+v, want only the normalized cron expression", window)
+	}
+
+	cases := []struct {
+		api   string
+		prior types.String
+		want  types.String
+	}{
+		{"", types.StringNull(), types.StringNull()},
+		{"", types.StringValue("0 22 * * 6"), types.StringNull()},
+		{"0 22 * * 6", types.StringNull(), types.StringValue("0 22 * * 6")},
+		{"0 22 * * 6", types.StringValue(" 0  22 * * 6"), types.StringValue(" 0  22 * * 6")},
+		{"0 23 * * 6", types.StringValue("0 22 * * 6"), types.StringValue("0 23 * * 6")},
+	}
+	for _, tc := range cases {
+		if got := maintenanceWindowRepeatCron(tc.api, tc.prior); !got.Equal(tc.want) {
+			t.Errorf("repeat_cron from %q with prior %v = %v, want %v", tc.api, tc.prior, got, tc.want)
 		}
 	}
 }
@@ -505,6 +633,10 @@ func TestMaintenanceWindowValidateConfig(t *testing.T) {
 		"interval without unit": {map[string]tftypes.Value{
 			"repeat_interval": tftypes.NewValue(tftypes.Number, 2),
 		}, 1},
+		"cron with ends at": {map[string]tftypes.Value{
+			"repeat_cron":    tftypes.NewValue(tftypes.String, "0 22 * * 6"),
+			"repeat_ends_at": tftypes.NewValue(tftypes.String, "2099-12-31"),
+		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := tfsdk.Config{Schema: schemaResp.Schema, Raw: objectWith(objectType, c.values)}
@@ -583,6 +715,73 @@ func TestAccMaintenanceWindowDateForms(t *testing.T) {
 				return nil
 			},
 			ImportStateVerifyIgnore: []string{"starts_at", "ends_at", "repeat_ends_at"},
+		},
+	})
+}
+
+// Requires an account that can use cron schedules for maintenance windows.
+func TestAccMaintenanceWindowRepeatCron(t *testing.T) {
+	rInt := acctest.RandInt()
+	window := func(repeat string) string {
+		return fmt.Sprintf(`
+			resource "checkly_maintenance_window" "test" {
+				name      = "Maintenance Window %d"
+				starts_at = "2099-01-03T22:00:00.000Z"
+				ends_at   = "2099-01-03T23:00:00.000Z"
+				%s
+			}
+		`, rInt, repeat)
+	}
+	const r = "checkly_maintenance_window.test"
+	accTestCase(t, []resource.TestStep{
+		{
+			// The API stores the expression with single spaces; the harness's
+			// follow-up plan proves the configured form stays without a diff.
+			Config: window(`
+				repeat_cron    = "0  22 * * 6"
+				repeat_ends_at = "2099-06-01"
+			`),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(r, "repeat_cron", "0  22 * * 6"),
+				resource.TestCheckNoResourceAttr(r, "repeat_interval"),
+				resource.TestCheckNoResourceAttr(r, "repeat_unit"),
+			),
+		},
+		{
+			// An import stores the API's form.
+			ResourceName:      r,
+			ImportState:       true,
+			ImportStateVerify: true,
+			ImportStateCheck: func(states []*terraform.InstanceState) error {
+				if got := states[0].Attributes["repeat_cron"]; got != "0 22 * * 6" {
+					return fmt.Errorf("imported repeat_cron = %q, want %q", got, "0 22 * * 6")
+				}
+				return nil
+			},
+			ImportStateVerifyIgnore: []string{"repeat_cron", "repeat_ends_at"},
+		},
+		{
+			Config: window(`
+				repeat_interval = 1
+				repeat_unit     = "WEEK"
+			`),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckNoResourceAttr(r, "repeat_cron"),
+				resource.TestCheckResourceAttr(r, "repeat_interval", "1"),
+				resource.TestCheckResourceAttr(r, "repeat_unit", "WEEK"),
+			),
+		},
+		{
+			Config: window(`repeat_cron = "0 22 * * 6"`),
+			Check:  resource.TestCheckResourceAttr(r, "repeat_cron", "0 22 * * 6"),
+		},
+		{
+			Config: window(""),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckNoResourceAttr(r, "repeat_cron"),
+				resource.TestCheckNoResourceAttr(r, "repeat_interval"),
+				resource.TestCheckNoResourceAttr(r, "repeat_unit"),
+			),
 		},
 	})
 }

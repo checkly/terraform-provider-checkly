@@ -8,6 +8,12 @@ Releases from v1.6.7 through v1.32.0 are described in their
 [GitHub release notes](https://github.com/checkly/terraform-provider-checkly/releases)
 instead of this file.
 
+## [v2.1.0] - Unreleased
+
+### Added
+
+- `checkly_maintenance_window` has a `repeat_cron` attribute, which repeats the window on a five-field cron expression read in `timezone`, such as `0 22 * * 6` for every Saturday at 22:00. It can't be combined with `repeat_interval` or `repeat_unit`.
+
 ## [v2.0.1](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.0.1) - 2026-11-16
 
 ### Fixed
