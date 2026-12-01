@@ -148,6 +148,7 @@ resource "checkly_playwright_check_suite" "example-playwright-check-custom" {
 ### Read-Only
 
 - `id` (String) The ID of the check.
+- `resolved_engine_version` (String) The Node.js release that runs the check suite. Checkly resolves it from `runtime.engine.version` among the releases available where the check suite runs, each time the check suite is created or updated. A check suite without an engine runs on the default release. So does one whose version is outside the versions Checkly supports. It is null when the engine is `bun`. It is also null when no available release satisfied the version at the last update.
 
 <a id="nestedatt--bundle"></a>
 ### Nested Schema for `bundle`
@@ -257,7 +258,7 @@ Optional:
 Required:
 
 - `name` (String) The engine name. Possible values are `node` and `bun`.
-- `version` (String) The engine version. With `node`, it takes any Node.js version or semver range, such as `"24"`, `"24.11.0"`, `"^24.11.0"` or `">=22"`. A version that the default release satisfies runs on the default release. Any other version runs on the newest major that has an available release satisfying it. Checkly refuses a version that no available release satisfies. With `bun`, it takes a version such as `"1.3"` or `"1.4"`. Use `"1"` for bun to run the newest Bun 1.x available.
+- `version` (String) The engine version. With `node`, it takes any Node.js version or semver range, such as `"24"`, `"24.11.0"`, `"^24.11.0"` or `">=22"`. A version that the default release satisfies runs on the default release. Any other version runs on the newest major that has an available release satisfying it. Checkly refuses a version that no available release satisfies. `resolved_engine_version` shows the release the check suite runs on. With `bun`, it takes a version such as `"1.3"` or `"1.4"`. Use `"1"` for bun to run the newest Bun 1.x available.
 
 
 <a id="nestedatt--runtime--playwright"></a>

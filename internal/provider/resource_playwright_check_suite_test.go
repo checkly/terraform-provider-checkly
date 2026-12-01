@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/checkly/checkly-go-sdk/v2"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -1835,6 +1836,104 @@ func TestAccPlaywrightCheckSuiteEngineVersionValidation(t *testing.T) {
 	})
 }
 
+// Checkly resolves the release a check suite runs on at every create and
+// update. The provider plans it as unknown on an update, so the release a new
+// write resolves never conflicts with the planned value.
+func TestAccPlaywrightCheckSuiteResolvedEngineVersion(t *testing.T) {
+	config := func(description string) string {
+		return playwrightCheckSuiteBase + fmt.Sprintf(`
+			resource "checkly_playwright_check_suite" "node_range" {
+				name        = "PW Check resolved engine version, Node.js range"
+				description = %[1]q
+				activated   = false
+				frequency   = 720
+				locations   = ["us-east-1"]
+
+				bundle = {
+					id       = checkly_playwright_code_bundle.test.id
+					metadata = checkly_playwright_code_bundle.test.metadata
+				}
+
+				runtime = {
+					engine = {
+						name    = "node"
+						version = "^24"
+					}
+				}
+			}
+
+			resource "checkly_playwright_check_suite" "no_engine" {
+				name        = "PW Check resolved engine version, no engine"
+				description = %[1]q
+				activated   = false
+				frequency   = 720
+				locations   = ["us-east-1"]
+
+				bundle = {
+					id       = checkly_playwright_code_bundle.test.id
+					metadata = checkly_playwright_code_bundle.test.metadata
+				}
+			}
+
+			resource "checkly_playwright_check_suite" "bun" {
+				name        = "PW Check resolved engine version, Bun"
+				description = %[1]q
+				activated   = false
+				frequency   = 720
+				locations   = ["us-east-1"]
+
+				bundle = {
+					id       = checkly_playwright_code_bundle.test.id
+					metadata = checkly_playwright_code_bundle.test.metadata
+				}
+
+				runtime = {
+					engine = {
+						name    = "bun"
+						version = "1.3"
+					}
+				}
+			}
+		`, description)
+	}
+
+	release := knownvalue.StringRegexp(regexp.MustCompile(`^\d+\.\d+\.\d+$`))
+	stateChecks := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue("checkly_playwright_check_suite.node_range", tfjsonpath.New("runtime").AtMapKey("engine").AtMapKey("version"), knownvalue.StringExact("^24")),
+		statecheck.ExpectKnownValue("checkly_playwright_check_suite.node_range", tfjsonpath.New("resolved_engine_version"), knownvalue.StringRegexp(regexp.MustCompile(`^24\.\d+\.\d+$`))),
+		statecheck.ExpectKnownValue("checkly_playwright_check_suite.no_engine", tfjsonpath.New("resolved_engine_version"), release),
+		statecheck.ExpectKnownValue("checkly_playwright_check_suite.bun", tfjsonpath.New("resolved_engine_version"), knownvalue.Null()),
+	}
+
+	accTestCase(t, []resource.TestStep{
+		{
+			Config:            config("created"),
+			ConfigStateChecks: stateChecks,
+		},
+		{
+			Config: config("updated"),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("checkly_playwright_check_suite.node_range", plancheck.ResourceActionUpdate),
+					plancheck.ExpectUnknownValue("checkly_playwright_check_suite.node_range", tfjsonpath.New("resolved_engine_version")),
+					plancheck.ExpectUnknownValue("checkly_playwright_check_suite.no_engine", tfjsonpath.New("resolved_engine_version")),
+					plancheck.ExpectUnknownValue("checkly_playwright_check_suite.bun", tfjsonpath.New("resolved_engine_version")),
+				},
+				PostApplyPostRefresh: []plancheck.PlanCheck{
+					plancheck.ExpectEmptyPlan(),
+				},
+			},
+			ConfigStateChecks: stateChecks,
+		},
+		{
+			ResourceName:            "checkly_playwright_check_suite.node_range",
+			ImportState:             true,
+			ImportStateVerify:       true,
+			ImportStateVerifyIgnore: []string{"bundle"},
+		},
+	})
+}
+
 // Leaving devices out resolves to the default devices whatever auto_detect
 // is, and validation rejects an explicitly empty devices set.
 func TestPlaywrightCheckSuiteResolveRuntimeDevices(t *testing.T) {
@@ -2039,6 +2138,130 @@ func TestPlaywrightCheckSuiteResolveRuntimeExplicitEngine(t *testing.T) {
 			engine := got.Attributes()["engine"].(types.Object).Attributes()
 			if engine["name"] != types.StringValue(tt.engine) || engine["version"] != types.StringValue(tt.version) {
 				t.Errorf("planned engine %v, want %s %s", engine, tt.engine, tt.version)
+			}
+		})
+	}
+}
+
+// resolved_engine_version follows the API response on create, update, read
+// and import, including a null for Bun.
+func TestPlaywrightCheckSuiteResolvedEngineVersionFromAPI(t *testing.T) {
+	ctx := context.Background()
+	release := "24.11.1"
+
+	tests := []struct {
+		name string
+		api  *string
+		want types.String
+	}{
+		{"release", &release, types.StringValue(release)},
+		{"null", nil, types.StringNull()},
+	}
+	for _, tt := range tests {
+		check := &checkly.PlaywrightCheck{ID: "id", Name: "check", ResolvedEngineVersion: tt.api}
+
+		t.Run(tt.name+"/create and update", func(t *testing.T) {
+			model := PlaywrightCheckSuiteResourceModel{
+				ResolvedEngineVersion: types.StringUnknown(),
+				AlertSettings:         types.ObjectNull(alertSettingsAttrTypes),
+				Runtime:               types.ObjectNull(playwrightCheckSuiteRuntimeAttrTypes),
+			}
+			var diags diag.Diagnostics
+			playwrightCheckSuiteFinalizeState(ctx, &model, check, &diags)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !model.ResolvedEngineVersion.Equal(tt.want) {
+				t.Errorf("resolved_engine_version = %s, want %s", model.ResolvedEngineVersion, tt.want)
+			}
+		})
+
+		t.Run(tt.name+"/read and import", func(t *testing.T) {
+			model := PlaywrightCheckSuiteResourceModel{
+				ResolvedEngineVersion: types.StringValue("22.0.0"),
+				AlertSettings:         types.ObjectNull(alertSettingsAttrTypes),
+				Runtime:               types.ObjectNull(playwrightCheckSuiteRuntimeAttrTypes),
+				EnvironmentVariables:  types.ListNull(types.ObjectType{AttrTypes: environmentVariableAttrTypes}),
+			}
+			var diags diag.Diagnostics
+			playwrightCheckSuiteToModel(ctx, check, &model, &diags)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !model.ResolvedEngineVersion.Equal(tt.want) {
+				t.Errorf("resolved_engine_version = %s, want %s", model.ResolvedEngineVersion, tt.want)
+			}
+		})
+	}
+}
+
+// A plan that changes nothing keeps the stored release, while an update plans
+// it as unknown: Checkly resolves the release again on every write.
+func TestPlaywrightCheckSuiteModifyPlanResolvedEngineVersion(t *testing.T) {
+	ctx := context.Background()
+
+	var schemaResp fwresource.SchemaResponse
+	NewPlaywrightCheckSuiteResource().Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	s := schemaResp.Schema
+
+	set := func(raw tftypes.Value, values map[string]attr.Value) tftypes.Value {
+		plan := tfsdk.Plan{Schema: s, Raw: raw}
+		for name, value := range values {
+			if diags := plan.SetAttribute(ctx, path.Root(name), value); diags.HasError() {
+				t.Fatal(diags)
+			}
+		}
+		return plan.Raw
+	}
+	null := tftypes.NewValue(s.Type().TerraformType(ctx), nil)
+	stored := set(null, map[string]attr.Value{
+		"id":                      types.StringValue("id"),
+		"name":                    types.StringValue("check"),
+		"resolved_engine_version": types.StringValue("24.22.2"),
+	})
+
+	tests := []struct {
+		name  string
+		state tftypes.Value
+		plan  tftypes.Value
+		want  types.String
+	}{
+		{
+			name:  "no other change",
+			state: stored,
+			plan:  set(stored, map[string]attr.Value{"resolved_engine_version": types.StringUnknown()}),
+			want:  types.StringValue("24.22.2"),
+		},
+		{
+			name:  "an update",
+			state: stored,
+			plan:  set(stored, map[string]attr.Value{"name": types.StringValue("renamed"), "resolved_engine_version": types.StringUnknown()}),
+			want:  types.StringUnknown(),
+		},
+		{
+			name:  "a create",
+			state: null,
+			plan:  set(null, map[string]attr.Value{"name": types.StringValue("check"), "resolved_engine_version": types.StringUnknown()}),
+			want:  types.StringUnknown(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := fwresource.ModifyPlanRequest{
+				State: tfsdk.State{Schema: s, Raw: tt.state},
+				Plan:  tfsdk.Plan{Schema: s, Raw: tt.plan},
+			}
+			resp := fwresource.ModifyPlanResponse{Plan: req.Plan}
+			(&PlaywrightCheckSuiteResource{}).ModifyPlan(ctx, req, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
+			}
+			var got types.String
+			if diags := resp.Plan.GetAttribute(ctx, path.Root("resolved_engine_version"), &got); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !got.Equal(tt.want) {
+				t.Errorf("planned resolved_engine_version %s, want %s", got, tt.want)
 			}
 		})
 	}
