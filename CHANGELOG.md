@@ -33,6 +33,10 @@ instead of this file.
 - An explicit exact release with `node`, such as `24.11.0`, is sent as written, as before.
 - After upgrading, a code bundle whose detected Node.js version changes is uploaded once more on the next apply. The check suites that use it plan an update that sends the new version. A code bundle whose detected version stays the same plans no change.
 
+### Fixed
+
+- A `checkly_alert_channel` with `slack_app` whose `slack_channels` name #channels or @handles the connected Slack workspace cannot resolve fails with an "Unresolvable Slack Channels or Handles" error on `slack_app.slack_channels` that names each one and why, with the error the Checkly API now sends for both. Unresolvable @handles were reported this way before the API change, and unknown #channels were a generic API error.
+
 ## [v2.0.1](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.0.1) - 2026-11-16
 
 ### Fixed
