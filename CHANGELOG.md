@@ -13,6 +13,23 @@ instead of this file.
 ### Added
 
 - `checkly_maintenance_window` has a `repeat_cron` attribute, which repeats the window on a five-field cron expression read in `timezone`, such as `0 22 * * 6` for every Saturday at 22:00. It can't be combined with `repeat_interval` or `repeat_unit`.
+- Node.js detection from a code bundle reads `devEngines.runtime` and then `engines.runtime` of the root `package.json`, before `.node-version`, `.nvmrc`, `.tool-versions`, `volta.node` and `engines.node`. Each field holds one entry or an array of entries. The first entry named `node` with a non-empty `version` counts. Its `onFail` is ignored.
+
+### Changed
+
+- The provider sends a Node.js version as written, trimmed and without a leading `v`, instead of reducing it to a major. Checkly resolves it to a release or refuses it on apply. A version that the default release (Node.js 22) satisfies runs on the default release. Any other version runs on the newest major with an available release that satisfies it. The provider no longer validates Node.js versions. Bun versions keep their format check and rules.
+- A detected `20`, for example in `.nvmrc`, ran on Node.js 22. It now runs on the newest available Node.js 20 release.
+- A detected `23` or `25` ran on Node.js 24 or 26. It now runs on the newest available release of that major.
+- A detected `18` or `27` ran on Node.js 22 or 26 without a warning. Checkly now refuses it on apply with its own message, such as `Node.js 18 is outside the versions Checkly supports (^20.19.0 || >=22.12.0).` or `No available Node.js release satisfies 27.`
+- A detected exact release, such as `22.14.0` or `24.11.0`, ran on the release Checkly picks for its major. It now runs on that exact release. A release below the supported versions, such as `22.11.0`, ran on Node.js 22 and is now refused on apply.
+- An `engines.node` range ran on the highest of Node.js 22, 24 and 26 that it admits. It now runs on the default release when the default release satisfies it. `>=18` and `>=22` ran on Node.js 26 and now run on Node.js 22. A range that the default release does not satisfy, such as `>=24`, still runs on Node.js 26.
+- A version manager alias (`lts/*`, `lts`, `node`, `stable` or `latest`) in `.node-version` or `.tool-versions` failed the plan. It is now skipped, as in `.nvmrc`. Detection moves on to the next source.
+- A `.node-version`, `.tool-versions` or `volta.node` value that is neither a version nor an alias, such as `iron`, failed the plan. An `engines.node` value of that kind, such as `lts`, was ignored. Both are now sent. Checkly refuses them on apply.
+- An explicit `runtime.engine.version` of `20` with `node` failed the plan with an end-of-life notice. It now runs on the newest available Node.js 20 release.
+- An explicit `runtime.engine.version` of `18` or `27` with `node` failed the plan with a notice. Checkly now refuses it on apply with its own message.
+- An explicit `runtime.engine.version` range with `node`, such as `^24`, failed validation. It is now accepted. `^24` runs on Node.js 24.
+- An explicit exact release with `node`, such as `24.11.0`, is sent as written, as before.
+- After upgrading, a code bundle whose detected Node.js version changes is uploaded once more on the next apply. The check suites that use it plan an update that sends the new version. A code bundle whose detected version stays the same plans no change.
 
 ## [v2.0.1](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.0.1) - 2026-11-16
 

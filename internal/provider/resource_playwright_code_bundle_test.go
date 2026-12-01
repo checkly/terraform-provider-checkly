@@ -3,6 +3,7 @@ package provider
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"os"
@@ -10,6 +11,13 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
 
@@ -772,8 +780,8 @@ func TestInspectLockfileDetectsEngine(t *testing.T) {
 		if info.Engine != "node" {
 			t.Errorf("Engine = %q, want %q", info.Engine, "node")
 		}
-		if info.EngineVersion != "24" {
-			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "24")
+		if info.EngineVersion != "24.1.0" {
+			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "24.1.0")
 		}
 	})
 
@@ -831,8 +839,8 @@ func TestInspectLockfileDetectsEngine(t *testing.T) {
 		if info.Engine != "node" {
 			t.Errorf("Engine = %q, want %q", info.Engine, "node")
 		}
-		if info.EngineVersion != "24" {
-			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "24")
+		if info.EngineVersion != "24.1.0" {
+			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "24.1.0")
 		}
 	})
 
@@ -850,8 +858,8 @@ func TestInspectLockfileDetectsEngine(t *testing.T) {
 		if info.Engine != "node" {
 			t.Errorf("Engine = %q, want %q", info.Engine, "node")
 		}
-		if info.EngineVersion != "24" {
-			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "24")
+		if info.EngineVersion != "24.17.0" {
+			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "24.17.0")
 		}
 		if info.EngineSource != "package.json volta.node" {
 			t.Errorf("EngineSource = %q, want %q", info.EngineSource, "package.json volta.node")
@@ -872,8 +880,100 @@ func TestInspectLockfileDetectsEngine(t *testing.T) {
 		if info.Engine != "node" {
 			t.Errorf("Engine = %q, want %q", info.Engine, "node")
 		}
-		if info.EngineVersion != "26" {
-			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, "26")
+		if info.EngineVersion != ">=22" {
+			t.Errorf("EngineVersion = %q, want %q", info.EngineVersion, ">=22")
 		}
 	})
+
+	t.Run("package.json devEngines.runtime beats the version files", func(t *testing.T) {
+		t.Parallel()
+		archive := buildTarGz(t, []tarEntry{
+			{name: "package-lock.json", content: []byte(syntheticPackageLock)},
+			{name: "package.json", content: []byte(`{"name":"test","dependencies":{"@playwright/test":"1.58.2"},"devEngines":{"runtime":[{"name":"node","version":"^24.11.0","onFail":"download"}]}}`)},
+			{name: ".nvmrc", content: []byte("22")},
+		})
+		attr := PlaywrightCodeBundlePrebuiltArchiveAttribute{File: archive}
+		info, err := attr.InspectLockfile("@playwright/test", InspectLockfileOptions{})
+		if err != nil {
+			t.Fatalf("InspectLockfile failed: %v", err)
+		}
+		if info.Engine != "node" || info.EngineVersion != "^24.11.0" || info.EngineSource != "package.json devEngines.runtime" {
+			t.Errorf("engine = (%q, %q, %q), want (%q, %q, %q)", info.Engine, info.EngineVersion, info.EngineSource, "node", "^24.11.0", "package.json devEngines.runtime")
+		}
+	})
+}
+
+// Metadata stored by the previous provider version keeps its value when the
+// archive still yields the same values, so upgrading the provider uploads no
+// bundle. A Node.js version that the previous version reduced to a major
+// replaces the bundle once.
+func TestPlaywrightCodeBundleMetadataPlanModifierAfterUpgrade(t *testing.T) {
+	ctx := context.Background()
+
+	var schemaResp fwresource.SchemaResponse
+	NewPlaywrightCodeBundleResource().Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	s := schemaResp.Schema
+
+	tests := []struct {
+		name  string
+		nvmrc string
+		// previous is the Node.js version the previous provider version
+		// stored for the archive.
+		previous    string
+		wantReplace bool
+	}{
+		{name: "same value", nvmrc: "22", previous: "22"},
+		{name: "value reduced to a major", nvmrc: "22.14.0", previous: "22", wantReplace: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := buildTarGz(t, []tarEntry{
+				{name: "package-lock.json", content: []byte(syntheticPackageLock)},
+				{name: "package.json", content: []byte(`{"name":"test","dependencies":{"@playwright/test":"1.58.2"}}`)},
+				{name: ".nvmrc", content: []byte(tt.nvmrc)},
+			})
+			archive := &PlaywrightCodeBundlePrebuiltArchiveAttribute{File: file}
+			checksum, err := archive.ChecksumSha256()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var diags diag.Diagnostics
+			current := playwrightCodeBundleComputeMetadata(archive, checksum, &diags)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			previous := *current
+			previous.Version = 7
+			previous.EngineVersion = tt.previous
+			state := types.StringValue(previous.EncodeToString())
+
+			plan := tfsdk.Plan{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+			if diags := plan.SetAttribute(ctx, path.Root(playwrightPrebuiltArchiveAttributeName).AtName("file"), file); diags.HasError() {
+				t.Fatal(diags)
+			}
+			resp := planmodifier.StringResponse{PlanValue: state}
+			playwrightCodeBundleMetadataPlanModifier{}.PlanModifyString(ctx, planmodifier.StringRequest{
+				Path:        path.Root(playwrightMetadataAttributeName),
+				Plan:        plan,
+				StateValue:  state,
+				ConfigValue: types.StringNull(),
+				PlanValue:   state,
+			}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
+			}
+
+			if resp.RequiresReplace != tt.wantReplace {
+				t.Errorf("RequiresReplace = %v, want %v", resp.RequiresReplace, tt.wantReplace)
+			}
+			want := state
+			if tt.wantReplace {
+				want = types.StringValue(current.EncodeToString())
+			}
+			if !resp.PlanValue.Equal(want) {
+				planned, _ := PlaywrightCodeBundleMetadataFromString(resp.PlanValue.ValueString())
+				t.Errorf("planned metadata %+v, want %s", planned, want)
+			}
+		})
+	}
 }

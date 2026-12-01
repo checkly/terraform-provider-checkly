@@ -335,9 +335,14 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 						Description: "The JavaScript engine used to run the Playwright tests. " +
 							"When `auto_detect` is enabled, no engine is set, and the code bundle has a " +
 							"lockfile at its root, the engine is detected from files at the bundle root. " +
-							"Node is taken from the first of `.node-version`, `.nvmrc`, `.tool-versions`, " +
-							"the `volta.node` pin in `package.json`, then `engines.node` in `package.json`; " +
-							"Bun from the first of `.tool-versions`, `.bun-version`, then `engines.bun`. " +
+							"Node.js is taken from the first of `devEngines.runtime` in `package.json`, " +
+							"`engines.runtime` in `package.json`, `.node-version`, `.nvmrc`, `.tool-versions`, " +
+							"the `volta.node` pin in `package.json`, then `engines.node` in `package.json`. " +
+							"A `runtime` field counts its first entry named `node` with a non-empty `version`. " +
+							"A version manager alias such as `lts/*` in `.node-version`, `.nvmrc` or " +
+							"`.tool-versions` is skipped. " +
+							"The detected Node.js version is sent as written, without a leading `v`. " +
+							"Bun is taken from the first of `.tool-versions`, `.bun-version`, then `engines.bun`. " +
 							"When both are found, the engine matching the lockfile's package manager wins. " +
 							"`volta.extends` is not followed.",
 						Attributes: map[string]schema.Attribute{
@@ -350,10 +355,17 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 							},
 							"version": schema.StringAttribute{
 								Required: true,
-								Description: `The engine version (e.g. "22", "24", "26" for node; "1.3", "1.4" for bun). ` +
-									`Use "1" for bun to run the newest Bun 1.x available.`,
+								Description: "The engine version. " +
+									"With `node`, it takes any Node.js version or semver range, such as `\"24\"`, " +
+									"`\"24.11.0\"`, `\"^24.11.0\"` or `\">=22\"`. " +
+									"A version that the default release satisfies runs on the default release. " +
+									"Any other version runs on the newest major that has an available release satisfying it. " +
+									"Checkly refuses a version that no available release satisfies. " +
+									"With `bun`, it takes a version such as `\"1.3\"` or `\"1.4\"`. " +
+									"Use `\"1\"` for bun to run the newest Bun 1.x available.",
 								Validators: []validator.String{
-									playwrightVersionFormatValidator{},
+									stringvalidator.LengthAtLeast(1),
+									playwrightBunVersionFormatValidator{},
 								},
 							},
 						},

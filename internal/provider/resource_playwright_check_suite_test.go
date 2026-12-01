@@ -12,7 +12,9 @@ import (
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -1790,53 +1792,44 @@ func TestAccPlaywrightCheckSuiteWithEngine(t *testing.T) {
 }
 
 func TestAccPlaywrightCheckSuiteEngineVersionValidation(t *testing.T) {
-	accTestCase(t, []resource.TestStep{
-		{
-			Config: playwrightCheckSuiteBase + `
-				resource "checkly_playwright_check_suite" "test" {
-					name                      = "PW Check engine validation"
-					activated                 = true
-					frequency                 = 720
-					use_global_alert_settings = true
-					locations                 = ["us-east-1"]
+	config := func(name, version string) string {
+		return playwrightCheckSuiteBase + fmt.Sprintf(`
+			resource "checkly_playwright_check_suite" "test" {
+				name                      = "PW Check engine validation"
+				activated                 = true
+				frequency                 = 720
+				use_global_alert_settings = true
+				locations                 = ["us-east-1"]
 
-					bundle = {
-						id       = checkly_playwright_code_bundle.test.id
-						metadata = checkly_playwright_code_bundle.test.metadata
-					}
+				bundle = {
+					id       = checkly_playwright_code_bundle.test.id
+					metadata = checkly_playwright_code_bundle.test.metadata
+				}
 
-					runtime = {
-						engine = {
-							name    = "node"
-							version = "18"
-						}
+				runtime = {
+					engine = {
+						name    = %q
+						version = %q
 					}
 				}
-			`,
-			ExpectError: regexp.MustCompile(`"runtime.engine.version" is not valid`),
+			}
+		`, name, version)
+	}
+
+	accTestCase(t, []resource.TestStep{
+		// The provider sends any Node.js version. Checkly refuses one that it
+		// does not support or that no available release satisfies, and its
+		// message reaches the user unchanged.
+		{
+			Config:      config("node", "18"),
+			ExpectError: regexp.MustCompile(`Node\.js\s+18\s+is\s+outside\s+the\s+versions\s+Checkly\s+supports`),
 		},
 		{
-			Config: playwrightCheckSuiteBase + `
-				resource "checkly_playwright_check_suite" "test" {
-					name                      = "PW Check engine validation"
-					activated                 = true
-					frequency                 = 720
-					use_global_alert_settings = true
-					locations                 = ["us-east-1"]
-
-					bundle = {
-						id       = checkly_playwright_code_bundle.test.id
-						metadata = checkly_playwright_code_bundle.test.metadata
-					}
-
-					runtime = {
-						engine = {
-							name    = "bun"
-							version = "2.0"
-						}
-					}
-				}
-			`,
+			Config:      config("node", "99"),
+			ExpectError: regexp.MustCompile(`No\s+available\s+Node\.js\s+release\s+satisfies\s+99\.`),
+		},
+		{
+			Config:      config("bun", "2.0"),
 			ExpectError: regexp.MustCompile(`"runtime.engine.version" is not valid`),
 		},
 	})
@@ -1950,4 +1943,103 @@ func TestAccPlaywrightCheckSuiteRuntimeValidation(t *testing.T) {
 			ExpectError: regexp.MustCompile(`runtime.steps.test.command string length must be at least 1`),
 		},
 	})
+}
+
+// runtime.engine.version takes any non-empty Node.js value, which Checkly
+// resolves or refuses, while a Bun version must still be a version number.
+func TestPlaywrightCheckSuiteEngineVersionValidators(t *testing.T) {
+	ctx := context.Background()
+
+	var schemaResp fwresource.SchemaResponse
+	NewPlaywrightCheckSuiteResource().Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	s := schemaResp.Schema
+	engineAttr := s.Attributes["runtime"].(schema.SingleNestedAttribute).Attributes["engine"].(schema.SingleNestedAttribute)
+	versionAttr := engineAttr.Attributes["version"].(schema.StringAttribute)
+	enginePath := path.Root("runtime").AtName("engine")
+
+	tests := []struct {
+		engine, version string
+		wantError       bool
+	}{
+		{"node", "^24.11.0", false},
+		{"node", ">=22", false},
+		{"node", "24.11.0", false},
+		{"node", "24", false},
+		{"node", "lts/*", false},
+		{"node", "", true},
+		{"bun", "1.3", false},
+		{"bun", "1", false},
+		{"bun", "^1.3", true},
+		{"bun", "latest", true},
+		{"bun", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s %q", tt.engine, tt.version), func(t *testing.T) {
+			plan := tfsdk.Plan{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+			engine := types.ObjectValueMust(playwrightCheckSuiteRuntimeEngineAttrTypes, map[string]attr.Value{
+				"name":    types.StringValue(tt.engine),
+				"version": types.StringValue(tt.version),
+			})
+			if diags := plan.SetAttribute(ctx, enginePath, engine); diags.HasError() {
+				t.Fatal(diags)
+			}
+			req := validator.StringRequest{
+				Path:        enginePath.AtName("version"),
+				ConfigValue: types.StringValue(tt.version),
+				Config:      tfsdk.Config{Schema: s, Raw: plan.Raw},
+			}
+			var resp validator.StringResponse
+			for _, v := range versionAttr.Validators {
+				v.ValidateString(ctx, req, &resp)
+			}
+			if resp.Diagnostics.HasError() != tt.wantError {
+				t.Errorf("validation errors = %v, want an error: %v", resp.Diagnostics, tt.wantError)
+			}
+		})
+	}
+}
+
+// An explicit Node.js version plans exactly as configured, whatever Checkly
+// will do with it, while the Bun rules still refuse a Bun version.
+func TestPlaywrightCheckSuiteResolveRuntimeExplicitEngine(t *testing.T) {
+	ctx := context.Background()
+	metadata := &PlaywrightCodeBundleMetadata{PlaywrightVersion: "1.58.2", PackageManager: "npm", Engine: "node", EngineVersion: "22"}
+
+	tests := []struct {
+		engine, version string
+		wantError       bool
+	}{
+		{"node", "18", false},
+		{"node", "27", false},
+		{"node", "^24", false},
+		{"node", "24.11.0", false},
+		{"bun", "1.3", false},
+		{"bun", "2.0", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.engine+" "+tt.version, func(t *testing.T) {
+			runtime := types.ObjectValueMust(playwrightCheckSuiteRuntimeAttrTypes, map[string]attr.Value{
+				"auto_detect": types.BoolValue(true),
+				"working_dir": types.StringNull(),
+				"steps":       types.ObjectNull(playwrightCheckSuiteRuntimeStepsAttrTypes),
+				"playwright":  types.ObjectNull(playwrightCheckSuiteRuntimePlaywrightAttrTypes),
+				"engine": types.ObjectValueMust(playwrightCheckSuiteRuntimeEngineAttrTypes, map[string]attr.Value{
+					"name":    types.StringValue(tt.engine),
+					"version": types.StringValue(tt.version),
+				}),
+			})
+			var diags diag.Diagnostics
+			got := playwrightCheckSuiteResolveRuntime(ctx, runtime, metadata, &diags)
+			if diags.HasError() != tt.wantError {
+				t.Fatalf("resolve errors = %v, want an error: %v", diags, tt.wantError)
+			}
+			if tt.wantError {
+				return
+			}
+			engine := got.Attributes()["engine"].(types.Object).Attributes()
+			if engine["name"] != types.StringValue(tt.engine) || engine["version"] != types.StringValue(tt.version) {
+				t.Errorf("planned engine %v, want %s %s", engine, tt.engine, tt.version)
+			}
+		})
+	}
 }

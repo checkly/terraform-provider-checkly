@@ -7,12 +7,13 @@ import (
 	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 var (
 	_ validator.String = (*playwrightFileExistsValidator)(nil)
 	_ validator.String = (*playwrightGzipArchiveValidator)(nil)
-	_ validator.String = (*playwrightVersionFormatValidator)(nil)
+	_ validator.String = (*playwrightBunVersionFormatValidator)(nil)
 	_ validator.String = (*playwrightWorkingDirValidator)(nil)
 )
 
@@ -102,20 +103,28 @@ func (v playwrightGzipArchiveValidator) ValidateString(ctx context.Context, req 
 
 var playwrightVersionFormatRegex = regexp.MustCompile(`^\d+(\.\d+){0,2}$`)
 
-// playwrightVersionFormatValidator validates that the value looks like a
-// version number consisting of up to three dot-separated numeric components.
-type playwrightVersionFormatValidator struct{}
+// playwrightBunVersionFormatValidator validates that runtime.engine.version
+// looks like a version number of up to three dot-separated numeric
+// components when runtime.engine.name is "bun". Any Node.js version or range
+// passes. Checkly resolves it or refuses it.
+type playwrightBunVersionFormatValidator struct{}
 
-func (v playwrightVersionFormatValidator) Description(ctx context.Context) string {
-	return `value must be a version number (e.g. "22", "24", "1.3")`
+func (v playwrightBunVersionFormatValidator) Description(ctx context.Context) string {
+	return `value must be a version number (e.g. "1", "1.3") when the engine is bun`
 }
 
-func (v playwrightVersionFormatValidator) MarkdownDescription(ctx context.Context) string {
+func (v playwrightBunVersionFormatValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (v playwrightVersionFormatValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (v playwrightBunVersionFormatValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	var name types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, req.Path.ParentPath().AtName("name"), &name)...)
+	if resp.Diagnostics.HasError() || name.ValueString() != "bun" {
 		return
 	}
 
@@ -125,7 +134,7 @@ func (v playwrightVersionFormatValidator) ValidateString(ctx context.Context, re
 		resp.Diagnostics.AddAttributeError(
 			req.Path,
 			"Invalid Attribute Value",
-			fmt.Sprintf("Attribute %s must be a version number (e.g. \"22\", \"24\", \"1.3\"), got: %s", req.Path, value),
+			fmt.Sprintf("Attribute %s must be a version number (e.g. \"1\", \"1.3\") when the engine is bun, got: %s", req.Path, value),
 		)
 	}
 }
