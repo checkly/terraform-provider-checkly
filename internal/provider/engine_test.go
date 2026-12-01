@@ -661,3 +661,43 @@ func TestDetectEngineRuntimeFieldAndBun(t *testing.T) {
 		})
 	}
 }
+
+// With an npm, pnpm or yarn lockfile, a Node.js value that is sent as written
+// or read from a runtime field wins over a Bun pin. A skipped alias leaves the
+// Bun pin to decide.
+func TestDetectEngineNodeValueAndBunPin(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string][]byte
+		want  EngineInfo
+	}{
+		{
+			name:  "engines.node that is not a version",
+			files: map[string][]byte{"package.json": []byte(`{"engines":{"node":"lts"}}`), ".bun-version": []byte("1.3.11")},
+			want:  EngineInfo{Name: "node", Version: "lts"},
+		},
+		{
+			name:  "an alias in .node-version",
+			files: map[string][]byte{".node-version": []byte("lts/*"), ".bun-version": []byte("1.3.11")},
+			want:  EngineInfo{Name: "bun", Version: "1.3"},
+		},
+		{
+			name:  "an alias in .tool-versions",
+			files: map[string][]byte{".tool-versions": []byte("nodejs lts\nbun 1.3.11")},
+			want:  EngineInfo{Name: "bun", Version: "1.3"},
+		},
+		{
+			name:  "a devEngines.runtime entry",
+			files: map[string][]byte{"package.json": []byte(`{"devEngines":{"runtime":{"name":"node","version":"^24"}}}`), ".bun-version": []byte("1.3.11")},
+			want:  EngineInfo{Name: "node", Version: "^24"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := detectEngine(tt.files, "npm")
+			if got == nil || got.Engine == nil || *got.Engine != tt.want {
+				t.Errorf("detectEngine() = %+v, want engine %+v", got, tt.want)
+			}
+		})
+	}
+}
