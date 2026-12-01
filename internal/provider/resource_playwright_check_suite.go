@@ -418,11 +418,13 @@ func (r *PlaywrightCheckSuiteResource) Configure(ctx context.Context, req resour
 }
 
 // ModifyPlan plans the stored resolved_engine_version when the plan changes
-// nothing else. Terraform proposes a configured runtime without the values
-// that its plan modifier resolves. The framework then marks every
-// unconfigured computed attribute unknown, even when the planned runtime
-// equals the stored one. A plan with an update keeps it unknown. Checkly
-// resolves the release again on every write.
+// nothing else, and an unknown one when it has an update. Checkly resolves the
+// release again on every write. The framework marks the attribute unknown
+// only when Terraform's proposed state differs from the stored one, before
+// any plan modifier runs. Terraform proposes a configured runtime without the
+// values its plan modifier resolves. The proposed state then differs even
+// when nothing changes. A plan modifier can also add an update to a proposed
+// state that equals the stored one.
 func (r *PlaywrightCheckSuiteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -444,7 +446,10 @@ func (r *PlaywrightCheckSuiteResource) ModifyPlan(ctx context.Context, req resou
 
 	if unchanged.Raw.Equal(req.State.Raw) {
 		resp.Plan = unchanged
+		return
 	}
+
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, resolvedEngineVersion, types.StringUnknown())...)
 }
 
 func (r *PlaywrightCheckSuiteResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

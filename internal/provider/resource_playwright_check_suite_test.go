@@ -2239,6 +2239,14 @@ func TestPlaywrightCheckSuiteModifyPlanResolvedEngineVersion(t *testing.T) {
 			want:  types.StringUnknown(),
 		},
 		{
+			// The framework leaves the stored release known when Terraform
+			// proposes the prior state and a plan modifier adds the update.
+			name:  "an update that a plan modifier adds",
+			state: stored,
+			plan:  set(stored, map[string]attr.Value{"name": types.StringValue("renamed")}),
+			want:  types.StringUnknown(),
+		},
+		{
 			name:  "a create",
 			state: null,
 			plan:  set(null, map[string]attr.Value{"name": types.StringValue("check"), "resolved_engine_version": types.StringUnknown()}),
