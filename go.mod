@@ -3,7 +3,7 @@ module github.com/checkly/terraform-provider-checkly/v2
 go 1.26.0
 
 require (
-	github.com/checkly/checkly-go-sdk/v2 v2.5.0
+	github.com/checkly/checkly-go-sdk/v2 v2.5.1-0.20261201105302-1472c936db0a
 	github.com/google/go-cmp v0.7.0
 	github.com/hashicorp/terraform-plugin-docs v0.25.0
 	github.com/hashicorp/terraform-plugin-sdk/v2 v2.40.1 // indirect
