@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ type MaintenanceWindowResourceModel struct {
 	EndsAt         types.String `tfsdk:"ends_at"`
 	RepeatUnit     types.String `tfsdk:"repeat_unit"`
 	RepeatInterval types.Int64  `tfsdk:"repeat_interval"`
+	RepeatCron     types.String `tfsdk:"repeat_cron"`
 	RepeatEndsAt   types.String `tfsdk:"repeat_ends_at"`
 	Tags           types.Set    `tfsdk:"tags"`
 
@@ -124,11 +126,23 @@ func (r *MaintenanceWindowResource) Schema(ctx context.Context, req resource.Sch
 					int64validator.Between(0, 365),
 				},
 			},
+			"repeat_cron": schema.StringAttribute{
+				Optional: true,
+				Description: "A cron expression that sets when the maintenance window repeats, such as `0 22 * * 6` for every Saturday " +
+					"at 22:00. It has five fields: minute, hour, day of month, month and day of week. The minute and the hour must each " +
+					"be a single number, because a schedule starts at most once a day. Must be at most `100` characters. " +
+					"The expression is read in `timezone` (UTC if not set). `starts_at` must be an occurrence of the expression. " +
+					"Can't be combined with `repeat_interval` or `repeat_unit`.",
+				Validators: []validator.String{
+					stringvalidator.ConflictsWith(path.MatchRoot("repeat_interval"), path.MatchRoot("repeat_unit")),
+					maintenanceWindowRepeatCronValidator{},
+				},
+			},
 			"repeat_ends_at": schema.StringAttribute{
 				Optional: true,
 				Description: "The last calendar date, in `timezone` (UTC if not set), on which an occurrence may start. Use a date such as " +
 					"`2099-12-31`. An RFC 3339 date-time is accepted too and counts as its UTC date: `2099-06-01T23:00:00-05:00` " +
-					"means `2099-06-02`. Requires a `repeat_interval` of 1 or more. An empty string, like leaving it out, means " +
+					"means `2099-06-02`. Requires a `repeat_interval` of 1 or more, or a `repeat_cron`. An empty string, like leaving it out, means " +
 					"the window repeats indefinitely.",
 				Validators: []validator.String{
 					maintenanceWindowRepeatEndsAtValidator,
@@ -205,26 +219,28 @@ func (r *MaintenanceWindowResource) ModifyPlan(ctx context.Context, req resource
 // discard on apply.
 func (r *MaintenanceWindowResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var visibility types.Object
-	var repeatUnit, repeatEndsAt types.String
+	var repeatUnit, repeatCron, repeatEndsAt types.String
 	var repeatInterval types.Int64
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("status_page_visibility"), &visibility)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("repeat_unit"), &repeatUnit)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("repeat_interval"), &repeatInterval)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("repeat_cron"), &repeatCron)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("repeat_ends_at"), &repeatEndsAt)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	validateMaintenanceWindowRepeat(repeatUnit, repeatInterval, repeatEndsAt, &resp.Diagnostics)
+	validateMaintenanceWindowRepeat(repeatUnit, repeatInterval, repeatCron, repeatEndsAt, &resp.Diagnostics)
 	validateMaintenanceWindowComponentConfigs(ctx, visibility, &resp.Diagnostics)
 }
 
 // validateMaintenanceWindowRepeat requires repeat_unit and a repeat_interval
-// of 1 or more together, and such a repeat_interval for repeat_ends_at. The
-// API rejects a repeat_interval without a unit. Without a repeat_interval,
-// it clears repeat_unit and repeat_ends_at on update, which would show as a
-// change on every plan. Unknown values are left to the API.
-func validateMaintenanceWindowRepeat(repeatUnit types.String, repeatInterval types.Int64, repeatEndsAt types.String, diags *diag.Diagnostics) {
+// of 1 or more together, and such a repeat_interval or a repeat_cron for
+// repeat_ends_at. The API rejects a repeat_interval without a unit. Without a
+// repeat_interval, it clears repeat_unit on update, and without a repeat it
+// clears repeat_ends_at, which would show as a change on every plan. Unknown
+// values are left to the API.
+func validateMaintenanceWindowRepeat(repeatUnit types.String, repeatInterval types.Int64, repeatCron, repeatEndsAt types.String, diags *diag.Diagnostics) {
 	if repeatInterval.IsUnknown() {
 		return
 	}
@@ -244,11 +260,11 @@ func validateMaintenanceWindowRepeat(repeatUnit types.String, repeatInterval typ
 			"repeat_unit requires a repeat_interval of 1 or more. Remove repeat_unit for a window that does not repeat.",
 		)
 	}
-	if !repeats && !repeatEndsAt.IsUnknown() && repeatEndsAt.ValueString() != "" {
+	if !repeats && repeatCron.IsNull() && !repeatEndsAt.IsUnknown() && repeatEndsAt.ValueString() != "" {
 		diags.AddAttributeError(
 			path.Root("repeat_ends_at"),
 			"Missing Repeat Interval",
-			"repeat_ends_at requires a repeat_interval of 1 or more. Remove repeat_ends_at for a window that does not repeat.",
+			"repeat_ends_at requires a repeat_interval of 1 or more, or a repeat_cron. Remove repeat_ends_at for a window that does not repeat.",
 		)
 	}
 }
@@ -402,6 +418,7 @@ func maintenanceWindowFromModel(ctx context.Context, model *MaintenanceWindowRes
 		EndsAt:         model.EndsAt.ValueString(),
 		RepeatUnit:     checkly.MaintenanceWindowRepeatUnit(model.RepeatUnit.ValueString()),
 		RepeatInterval: int(model.RepeatInterval.ValueInt64()),
+		RepeatCron:     normalizeMaintenanceWindowRepeatCron(model.RepeatCron.ValueString()),
 		RepeatEndsAt:   model.RepeatEndsAt.ValueString(),
 		Tags:           stringsFromSet(ctx, model.Tags, diags),
 		// The SDK sends every field, and unset values as the API's defaults,
@@ -428,6 +445,7 @@ func maintenanceWindowToModel(ctx context.Context, mw *checkly.MaintenanceWindow
 	// from the API always means the attribute is unset.
 	model.RepeatUnit = stringValueOrNull(string(mw.RepeatUnit))
 	model.RepeatInterval = maintenanceWindowRepeatInterval(mw.RepeatInterval, model.RepeatInterval)
+	model.RepeatCron = maintenanceWindowRepeatCron(mw.RepeatCron, model.RepeatCron)
 	model.RepeatEndsAt = maintenanceWindowRepeatEndsAt(mw.RepeatEndsAt, model.RepeatEndsAt)
 	model.Tags = setFromStrings(ctx, mw.Tags, diags)
 	model.Timezone = maintenanceWindowTimezone(mw.Timezone, model.Timezone)
@@ -536,6 +554,83 @@ func maintenanceWindowRepeatInterval(value int, prior types.Int64) types.Int64 {
 	}
 
 	return types.Int64Value(int64(value))
+}
+
+// maxMaintenanceWindowRepeatCronLength is the API's limit on the length of a
+// normalized cron expression.
+const maxMaintenanceWindowRepeatCronLength = 100
+
+// normalizeMaintenanceWindowRepeatCron returns a cron expression the way the
+// API stores it: trimmed, with one space between its fields.
+func normalizeMaintenanceWindowRepeatCron(expression string) string {
+	return strings.Join(strings.FieldsFunc(expression, isAPIWhitespace), " ")
+}
+
+// maintenanceWindowRepeatCron converts the cron expression from the API,
+// which stores it normalized. The prior value is kept when it normalizes to
+// the same expression, so that extra whitespace in the configuration does not
+// show a change on every plan. No expression maps to null: the validator
+// rejects an empty string.
+func maintenanceWindowRepeatCron(value string, prior types.String) types.String {
+	if value != "" && !prior.IsNull() && !prior.IsUnknown() && normalizeMaintenanceWindowRepeatCron(prior.ValueString()) == value {
+		return prior
+	}
+
+	return stringValueOrNull(value)
+}
+
+// maintenanceWindowRepeatCronNumberRegex matches the single number the API
+// requires as the minute and the hour of a cron expression.
+var maintenanceWindowRepeatCronNumberRegex = regexp.MustCompile(`^\d{1,2}$`)
+
+// maintenanceWindowRepeatCronError returns the message the API rejects the
+// text of a cron expression with, or an empty string. The API parses the
+// expression itself and checks it against starts_at and ends_at on apply.
+func maintenanceWindowRepeatCronError(expression string) string {
+	normalized := normalizeMaintenanceWindowRepeatCron(expression)
+	fields := strings.Split(normalized, " ")
+	isNumberUpTo := func(field string, max int) bool {
+		if !maintenanceWindowRepeatCronNumberRegex.MatchString(field) {
+			return false
+		}
+		n, err := strconv.Atoi(field)
+		return err == nil && n <= max
+	}
+	switch {
+	case len(fields) != 5:
+		return "A cron expression has five fields: minute, hour, day of month, month and day of week."
+	case !isNumberUpTo(fields[0], 59):
+		return "A cron schedule starts at most once a day, so its minute must be a single number from 0 to 59."
+	case !isNumberUpTo(fields[1], 23):
+		return "A cron schedule starts at most once a day, so its hour must be a single number from 0 to 23."
+	case utf16Length(normalized) > maxMaintenanceWindowRepeatCronLength:
+		return fmt.Sprintf("A cron expression must be at most %d characters, not counting extra whitespace, got: %d.", maxMaintenanceWindowRepeatCronLength, utf16Length(normalized))
+	}
+	return ""
+}
+
+var _ validator.String = maintenanceWindowRepeatCronValidator{}
+
+// maintenanceWindowRepeatCronValidator rejects at plan time a cron expression
+// whose text the API rejects.
+type maintenanceWindowRepeatCronValidator struct{}
+
+func (v maintenanceWindowRepeatCronValidator) Description(ctx context.Context) string {
+	return "value must be a cron expression of five fields with a single number as the minute and as the hour"
+}
+
+func (v maintenanceWindowRepeatCronValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v maintenanceWindowRepeatCronValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	if message := maintenanceWindowRepeatCronError(req.ConfigValue.ValueString()); message != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Cron Expression", message)
+	}
 }
 
 // maintenanceWindowTimezone converts the time zone from the API. The API
