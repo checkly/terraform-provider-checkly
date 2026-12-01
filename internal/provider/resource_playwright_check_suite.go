@@ -48,7 +48,6 @@ var (
 	_ resource.ResourceWithConfigure    = (*PlaywrightCheckSuiteResource)(nil)
 	_ resource.ResourceWithUpgradeState = (*PlaywrightCheckSuiteResource)(nil)
 	_ resource.ResourceWithImportState  = (*PlaywrightCheckSuiteResource)(nil)
-	_ resource.ResourceWithModifyPlan   = (*PlaywrightCheckSuiteResource)(nil)
 )
 
 // NewPlaywrightCheckSuiteResource returns a new checkly_playwright_check_suite
@@ -81,7 +80,6 @@ type PlaywrightCheckSuiteResourceModel struct {
 	UseGlobalAlertSettings    types.Bool   `tfsdk:"use_global_alert_settings"`
 	Bundle                    types.Object `tfsdk:"bundle"`
 	Runtime                   types.Object `tfsdk:"runtime"`
-	ResolvedEngineVersion     types.String `tfsdk:"resolved_engine_version"`
 	GroupID                   types.Int64  `tfsdk:"group_id"`
 	GroupOrder                types.Int64  `tfsdk:"group_order"`
 	TriggerIncident           types.Object `tfsdk:"trigger_incident"`
@@ -363,7 +361,6 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 									"A version that the default release satisfies runs on the default release. " +
 									"Any other version runs on the newest major that has an available release satisfying it. " +
 									"Checkly refuses a version that no available release satisfies. " +
-									"`resolved_engine_version` shows the release the check suite runs on. " +
 									"With `bun`, it takes a version such as `\"1.3\"` or `\"1.4\"`. " +
 									"Use `\"1\"` for bun to run the newest Bun 1.x available.",
 								Validators: []validator.String{
@@ -374,16 +371,6 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 						},
 					},
 				},
-			},
-			"resolved_engine_version": schema.StringAttribute{
-				Computed: true,
-				Description: "The Node.js release that runs the check suite. " +
-					"Checkly resolves it from `runtime.engine.version` among the releases available " +
-					"where the check suite runs, each time the check suite is created or updated. " +
-					"A check suite without an engine runs on the default release. " +
-					"So does one whose version is outside the versions Checkly supports. " +
-					"It is null when the engine is `bun`. " +
-					"It is also null when no available release satisfied the version at the last update.",
 			},
 			"bundle": schema.SingleNestedAttribute{
 				Required:    true,
@@ -415,41 +402,6 @@ func (r *PlaywrightCheckSuiteResource) UpgradeState(ctx context.Context) map[int
 
 func (r *PlaywrightCheckSuiteResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = clientFromProviderData(req.ProviderData, &resp.Diagnostics)
-}
-
-// ModifyPlan plans the stored resolved_engine_version when the plan changes
-// nothing else, and an unknown one when it has an update. Checkly resolves the
-// release again on every write. The framework marks the attribute unknown
-// only when Terraform's proposed state differs from the stored one, before
-// any plan modifier runs. Terraform proposes a configured runtime without the
-// values its plan modifier resolves. The proposed state then differs even
-// when nothing changes. A plan modifier can also add an update to a proposed
-// state that equals the stored one.
-func (r *PlaywrightCheckSuiteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
-		return
-	}
-
-	resolvedEngineVersion := tfpath.Root("resolved_engine_version")
-
-	var stored types.String
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, resolvedEngineVersion, &stored)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	unchanged := req.Plan
-	resp.Diagnostics.Append(unchanged.SetAttribute(ctx, resolvedEngineVersion, stored)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	if unchanged.Raw.Equal(req.State.Raw) {
-		resp.Plan = unchanged
-		return
-	}
-
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, resolvedEngineVersion, types.StringUnknown())...)
 }
 
 func (r *PlaywrightCheckSuiteResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -708,8 +660,6 @@ func playwrightCheckSuiteFinalizeState(
 	}
 	model.AlertSettings = alertSettingsToObject(ctx, *alertSettings, model.AlertSettings, diags)
 
-	model.ResolvedEngineVersion = types.StringPointerValue(check.ResolvedEngineVersion)
-
 	if valueContainsUnknown(ctx, model.Runtime) {
 		model.Runtime = playwrightCheckSuiteRuntimeFromAPI(ctx, check, model.Runtime, diags)
 	}
@@ -770,7 +720,6 @@ func playwrightCheckSuiteToModel(
 	// kept as-is.
 
 	model.Runtime = playwrightCheckSuiteRuntimeFromAPI(ctx, check, model.Runtime, diags)
-	model.ResolvedEngineVersion = types.StringPointerValue(check.ResolvedEngineVersion)
 }
 
 // playwrightCheckSuiteRuntimeFromAPI converts the runtime-related fields of
