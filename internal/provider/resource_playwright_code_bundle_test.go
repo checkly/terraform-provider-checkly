@@ -915,23 +915,43 @@ func TestPlaywrightCodeBundleMetadataPlanModifierAfterUpgrade(t *testing.T) {
 	s := schemaResp.Schema
 
 	tests := []struct {
-		name  string
-		nvmrc string
-		// previous is the Node.js version the previous provider version
-		// stored for the archive.
-		previous    string
+		name string
+		// file is the engine version file or the root package.json of the
+		// archive.
+		file tarEntry
+		// previous changes the metadata to what the previous provider
+		// version stored for the archive.
+		previous    func(*PlaywrightCodeBundleMetadata)
 		wantReplace bool
 	}{
-		{name: "same value", nvmrc: "22", previous: "22"},
-		{name: "value reduced to a major", nvmrc: "22.14.0", previous: "22", wantReplace: true},
+		{
+			name:     "same value",
+			file:     tarEntry{name: ".nvmrc", content: []byte("22")},
+			previous: func(m *PlaywrightCodeBundleMetadata) {},
+		},
+		{
+			name: "same value stored with its raw form",
+			file: tarEntry{name: "package.json", content: []byte(`{"name":"test","dependencies":{"@playwright/test":"1.58.2"},"engines":{"node":"v22"}}`)},
+			previous: func(m *PlaywrightCodeBundleMetadata) {
+				m.EngineRawVersion = "v22"
+			},
+		},
+		{
+			name: "value reduced to a major",
+			file: tarEntry{name: ".nvmrc", content: []byte("22.14.0")},
+			previous: func(m *PlaywrightCodeBundleMetadata) {
+				m.EngineVersion = "22"
+			},
+			wantReplace: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			file := buildTarGz(t, []tarEntry{
-				{name: "package-lock.json", content: []byte(syntheticPackageLock)},
-				{name: "package.json", content: []byte(`{"name":"test","dependencies":{"@playwright/test":"1.58.2"}}`)},
-				{name: ".nvmrc", content: []byte(tt.nvmrc)},
-			})
+			entries := []tarEntry{{name: "package-lock.json", content: []byte(syntheticPackageLock)}}
+			if tt.file.name != "package.json" {
+				entries = append(entries, tarEntry{name: "package.json", content: []byte(`{"name":"test","dependencies":{"@playwright/test":"1.58.2"}}`)})
+			}
+			file := buildTarGz(t, append(entries, tt.file))
 			archive := &PlaywrightCodeBundlePrebuiltArchiveAttribute{File: file}
 			checksum, err := archive.ChecksumSha256()
 			if err != nil {
@@ -944,7 +964,7 @@ func TestPlaywrightCodeBundleMetadataPlanModifierAfterUpgrade(t *testing.T) {
 			}
 			previous := *current
 			previous.Version = 7
-			previous.EngineVersion = tt.previous
+			tt.previous(&previous)
 			state := types.StringValue(previous.EncodeToString())
 
 			plan := tfsdk.Plan{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}

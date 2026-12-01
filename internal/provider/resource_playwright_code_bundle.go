@@ -339,7 +339,7 @@ func (m playwrightCodeBundleMetadataPlanModifier) PlanModifyString(ctx context.C
 
 	if !req.StateValue.IsNull() {
 		prior, err := PlaywrightCodeBundleMetadataFromString(req.StateValue.ValueString())
-		if err == nil && prior.equalIgnoringVersion(metadata) {
+		if err == nil && prior.sameValuesAs(metadata) {
 			// Metadata stored by another provider version that holds the
 			// same values needs no new upload.
 			resp.PlanValue = req.StateValue
@@ -462,11 +462,13 @@ type PlaywrightCodeBundleMetadata struct {
 	EngineSource      string `json:"es,omitempty"`
 }
 
-// equalIgnoringVersion reports whether t and other hold the same values,
-// whatever provider version computed them.
-func (t *PlaywrightCodeBundleMetadata) equalIgnoringVersion(other *PlaywrightCodeBundleMetadata) bool {
+// sameValuesAs reports whether t and other hold the same values, whatever
+// provider version computed them. The raw engine version is left out. Earlier
+// versions stored it as written. Only the engine version sent counts.
+func (t *PlaywrightCodeBundleMetadata) sameValuesAs(other *PlaywrightCodeBundleMetadata) bool {
 	a, b := *t, *other
 	a.Version, b.Version = 0, 0
+	a.EngineRawVersion, b.EngineRawVersion = "", ""
 	return a == b
 }
 
