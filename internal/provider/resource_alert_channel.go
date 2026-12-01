@@ -512,10 +512,14 @@ func (r *AlertChannelResource) Create(ctx context.Context, req resource.CreateRe
 // errors get the generic API error under summary.
 func addAlertChannelWriteError(diags *diag.Diagnostics, summary string, err error) {
 	var notConnected *checkly.SlackIntegrationNotConnectedError
+	var destinations *checkly.UnresolvableSlackDestinationsError
 	var unresolvable *checkly.UnresolvableSlackHandlesError
 	switch {
 	case errors.As(err, &notConnected):
 		diags.AddAttributeError(path.Root("slack_app"), "Slack Workspace Not Connected", notConnected.Error())
+	case errors.As(err, &destinations):
+		diags.AddAttributeError(path.Root("slack_app").AtName("slack_channels"), "Unresolvable Slack Channels or Handles", destinations.Error())
+	// Versions of the API that report only unresolvable handles.
 	case errors.As(err, &unresolvable):
 		diags.AddAttributeError(path.Root("slack_app").AtName("slack_channels"), "Unresolvable Slack Handles", unresolvable.Error())
 	default:
