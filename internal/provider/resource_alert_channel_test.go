@@ -573,6 +573,14 @@ func TestAddAlertChannelWriteError(t *testing.T) {
 		APIError: apiErr,
 		Handles:  []checkly.UnresolvedSlackHandle{{Handle: "@nobody", Reason: "handle_not_found"}},
 	}
+	destinations := &checkly.UnresolvableSlackDestinationsError{
+		APIError: apiErr,
+		Destinations: []checkly.UnresolvedSlackDestination{
+			{Entry: "#gone", Reason: "channel_not_found"},
+			{Entry: "@nobody", Reason: "handle_not_found"},
+		},
+	}
+	channelsPath := path.Root("slack_app").AtName("slack_channels")
 
 	tests := map[string]struct {
 		err         error
@@ -580,10 +588,12 @@ func TestAddAlertChannelWriteError(t *testing.T) {
 		wantSummary string
 		wantDetail  string
 	}{
-		"not connected":         {notConnected, path.Root("slack_app"), "Slack Workspace Not Connected", notConnected.Error()},
-		"wrapped not connected": {fmt.Errorf("creating: %w", notConnected), path.Root("slack_app"), "Slack Workspace Not Connected", notConnected.Error()},
-		"unresolvable handles":  {unresolvable, path.Root("slack_app").AtName("slack_channels"), "Unresolvable Slack Handles", unresolvable.Error()},
-		"other":                 {apiErr, path.Empty(), "Unable to Create Alert Channel", "Checkly API error: " + apiErr.Error()},
+		"not connected":                     {notConnected, path.Root("slack_app"), "Slack Workspace Not Connected", notConnected.Error()},
+		"wrapped not connected":             {fmt.Errorf("creating: %w", notConnected), path.Root("slack_app"), "Slack Workspace Not Connected", notConnected.Error()},
+		"unresolvable destinations":         {destinations, channelsPath, "Unresolvable Slack Channels or Handles", destinations.Error()},
+		"wrapped unresolvable destinations": {fmt.Errorf("creating: %w", destinations), channelsPath, "Unresolvable Slack Channels or Handles", destinations.Error()},
+		"unresolvable handles":              {unresolvable, channelsPath, "Unresolvable Slack Handles", unresolvable.Error()},
+		"other":                             {apiErr, path.Empty(), "Unable to Create Alert Channel", "Checkly API error: " + apiErr.Error()},
 	}
 
 	for name, test := range tests {

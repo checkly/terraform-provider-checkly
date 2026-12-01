@@ -14,6 +14,10 @@ instead of this file.
 
 - `checkly_maintenance_window` has a `repeat_cron` attribute, which repeats the window on a five-field cron expression read in `timezone`, such as `0 22 * * 6` for every Saturday at 22:00. It can't be combined with `repeat_interval` or `repeat_unit`.
 
+### Fixed
+
+- A `checkly_alert_channel` with `slack_app` whose `slack_channels` name #channels or @handles the connected Slack workspace cannot resolve fails with an "Unresolvable Slack Channels or Handles" error on `slack_app.slack_channels` that names each one and why, with the error the Checkly API now sends for both. Unresolvable @handles were reported this way before the API change, and unknown #channels were a generic API error.
+
 ## [v2.0.1](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.0.1) - 2026-11-16
 
 ### Fixed
