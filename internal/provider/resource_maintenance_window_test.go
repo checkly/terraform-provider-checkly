@@ -719,6 +719,73 @@ func TestAccMaintenanceWindowDateForms(t *testing.T) {
 	})
 }
 
+// Requires an account that can use cron schedules for maintenance windows.
+func TestAccMaintenanceWindowRepeatCron(t *testing.T) {
+	rInt := acctest.RandInt()
+	window := func(repeat string) string {
+		return fmt.Sprintf(`
+			resource "checkly_maintenance_window" "test" {
+				name      = "Maintenance Window %d"
+				starts_at = "2099-01-03T22:00:00.000Z"
+				ends_at   = "2099-01-03T23:00:00.000Z"
+				%s
+			}
+		`, rInt, repeat)
+	}
+	const r = "checkly_maintenance_window.test"
+	accTestCase(t, []resource.TestStep{
+		{
+			// The API stores the expression with single spaces; the harness's
+			// follow-up plan proves the configured form stays without a diff.
+			Config: window(`
+				repeat_cron    = "0  22 * * 6"
+				repeat_ends_at = "2099-06-01"
+			`),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(r, "repeat_cron", "0  22 * * 6"),
+				resource.TestCheckNoResourceAttr(r, "repeat_interval"),
+				resource.TestCheckNoResourceAttr(r, "repeat_unit"),
+			),
+		},
+		{
+			// An import stores the API's form.
+			ResourceName:      r,
+			ImportState:       true,
+			ImportStateVerify: true,
+			ImportStateCheck: func(states []*terraform.InstanceState) error {
+				if got := states[0].Attributes["repeat_cron"]; got != "0 22 * * 6" {
+					return fmt.Errorf("imported repeat_cron = %q, want %q", got, "0 22 * * 6")
+				}
+				return nil
+			},
+			ImportStateVerifyIgnore: []string{"repeat_cron", "repeat_ends_at"},
+		},
+		{
+			Config: window(`
+				repeat_interval = 1
+				repeat_unit     = "WEEK"
+			`),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckNoResourceAttr(r, "repeat_cron"),
+				resource.TestCheckResourceAttr(r, "repeat_interval", "1"),
+				resource.TestCheckResourceAttr(r, "repeat_unit", "WEEK"),
+			),
+		},
+		{
+			Config: window(`repeat_cron = "0 22 * * 6"`),
+			Check:  resource.TestCheckResourceAttr(r, "repeat_cron", "0 22 * * 6"),
+		},
+		{
+			Config: window(""),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckNoResourceAttr(r, "repeat_cron"),
+				resource.TestCheckNoResourceAttr(r, "repeat_interval"),
+				resource.TestCheckNoResourceAttr(r, "repeat_unit"),
+			),
+		},
+	})
+}
+
 func TestAccMaintenanceWindowControlsAllFields(t *testing.T) {
 	// Requires an account with the status page maintenance windows
 	// entitlement. The window lies far in the future so no maintenance is
