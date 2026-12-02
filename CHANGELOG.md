@@ -13,6 +13,7 @@ instead of this file.
 ### Added
 
 - `checkly_maintenance_window` has a `repeat_cron` attribute, which repeats the window on a five-field cron expression read in `timezone`, such as `0 22 * * 6` for every Saturday at 22:00. It can't be combined with `repeat_interval` or `repeat_unit`.
+- `checkly_playwright_check_suite` has a computed `runtime.resolved_engine` attribute with `name` and `version`. It is the engine and Node.js release the check suite runs on, including Checkly's default engine for a check suite without `runtime.engine`. Checkly resolves it each time the check suite is created or updated, so a plan with an update shows it as `(known after apply)`. `version` is null for Bun.
 - Node.js detection from a code bundle reads `devEngines.runtime` and then `engines.runtime` of the root `package.json`, before `.node-version`, `.nvmrc`, `.tool-versions`, `volta.node` and `engines.node`. Each field holds one entry or an array of entries. The first entry named `node` with a non-empty `version` counts. Its `onFail` is ignored.
 
 ### Changed

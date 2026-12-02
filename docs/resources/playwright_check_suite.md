@@ -251,13 +251,17 @@ Optional:
 - `steps` (Attributes) Customize the actions taken during test execution. (see [below for nested schema](#nestedatt--runtime--steps))
 - `working_dir` (String) The working directory in which runtime commands are executed. This is useful for monorepos or workspaces where the Playwright project is in a subdirectory. Use "." to explicitly specify the root.
 
+Read-Only:
+
+- `resolved_engine` (Attributes) The engine that runs the check suite. Checkly resolves it from `engine` each time the check suite is created or updated. A check suite without an engine runs on Checkly's default engine. (see [below for nested schema](#nestedatt--runtime--resolved_engine))
+
 <a id="nestedatt--runtime--engine"></a>
 ### Nested Schema for `runtime.engine`
 
 Required:
 
 - `name` (String) The engine name. Possible values are `node` and `bun`.
-- `version` (String) The engine version. With `node`, it takes any Node.js version or semver range, such as `"24"`, `"24.11.0"`, `"^24.11.0"` or `">=22"`. A version that the default release satisfies runs on the default release. Any other version runs on the newest major that has an available release satisfying it. Checkly refuses a version that no available release satisfies. With `bun`, it takes a version such as `"1.3"` or `"1.4"`. Use `"1"` for bun to run the newest Bun 1.x available.
+- `version` (String) The engine version. With `node`, it takes any Node.js version or semver range, such as `"24"`, `"24.11.0"`, `"^24.11.0"` or `">=22"`. A version that the default release satisfies runs on the default release. Any other version runs on the newest major that has an available release satisfying it. Checkly refuses a version that no available release satisfies. `resolved_engine` shows the engine and release the check suite runs on. With `bun`, it takes a version such as `"1.3"` or `"1.4"`. Use `"1"` for bun to run the newest Bun 1.x available.
 
 
 <a id="nestedatt--runtime--playwright"></a>
@@ -300,6 +304,15 @@ Optional:
 
 - `command` (String) The command used to run Playwright. Can't be empty. If not set, the exec command of your package manager is used, for example `npx playwright test` for `npm`.
 
+
+
+<a id="nestedatt--runtime--resolved_engine"></a>
+### Nested Schema for `runtime.resolved_engine`
+
+Read-Only:
+
+- `name` (String) The engine name, `node` or `bun`. It is null when Checkly does not report the engine.
+- `version` (String) The Node.js release that runs the check suite. Checkly resolves it from `engine.version` among the releases available where the check suite runs. A check suite without an engine runs on the default release. So does one whose version is outside the versions Checkly supports. It is null when the engine is `bun`. It is also null when no available release satisfied the version at the last update.
 
 
 
