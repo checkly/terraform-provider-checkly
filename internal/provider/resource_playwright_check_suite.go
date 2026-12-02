@@ -387,7 +387,7 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 						Attributes: map[string]schema.Attribute{
 							"name": schema.StringAttribute{
 								Computed:    true,
-								Description: "The engine name, `node` or `bun`. It is null when Checkly does not report the engine.",
+								Description: "The engine name, `node` or `bun`.",
 							},
 							"version": schema.StringAttribute{
 								Computed: true,

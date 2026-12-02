@@ -311,7 +311,7 @@ Optional:
 
 Read-Only:
 
-- `name` (String) The engine name, `node` or `bun`. It is null when Checkly does not report the engine.
+- `name` (String) The engine name, `node` or `bun`.
 - `version` (String) The Node.js release that runs the check suite. Checkly resolves it from `engine.version` among the releases available where the check suite runs. A check suite without an engine runs on the default release. So does one whose version is outside the versions Checkly supports. It is null when the engine is `bun`. It is also null when no available release satisfied the version at the last update.
 
 
