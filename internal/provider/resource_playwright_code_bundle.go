@@ -337,6 +337,16 @@ func (m playwrightCodeBundleMetadataPlanModifier) PlanModifyString(ctx context.C
 		return
 	}
 
+	if !req.StateValue.IsNull() {
+		prior, err := PlaywrightCodeBundleMetadataFromString(req.StateValue.ValueString())
+		if err == nil && prior.sameValuesAs(metadata) {
+			// Metadata stored by another provider version that holds the
+			// same values needs no new upload.
+			resp.PlanValue = req.StateValue
+			return
+		}
+	}
+
 	encoded := metadata.EncodeToString()
 
 	resp.PlanValue = types.StringValue(encoded)
@@ -437,7 +447,7 @@ func playwrightCodeBundleComputeMetadata(
 	}
 }
 
-const PlaywrightCodeBundleMetadataCurrentVersion = 7
+const PlaywrightCodeBundleMetadataCurrentVersion = 8
 
 type PlaywrightCodeBundleMetadata struct {
 	Version           int    `json:"v"`
@@ -450,6 +460,16 @@ type PlaywrightCodeBundleMetadata struct {
 	EngineVersion     string `json:"ev,omitempty"`
 	EngineRawVersion  string `json:"erv,omitempty"`
 	EngineSource      string `json:"es,omitempty"`
+}
+
+// sameValuesAs reports whether t and other hold the same values, whatever
+// provider version computed them. The raw engine version is left out. Earlier
+// versions stored it as written. Only the engine version sent counts.
+func (t *PlaywrightCodeBundleMetadata) sameValuesAs(other *PlaywrightCodeBundleMetadata) bool {
+	a, b := *t, *other
+	a.Version, b.Version = 0, 0
+	a.EngineRawVersion, b.EngineRawVersion = "", ""
+	return a == b
 }
 
 func PlaywrightCodeBundleMetadataFromString(s string) (*PlaywrightCodeBundleMetadata, error) {

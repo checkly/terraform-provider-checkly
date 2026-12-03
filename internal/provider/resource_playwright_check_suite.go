@@ -48,6 +48,7 @@ var (
 	_ resource.ResourceWithConfigure    = (*PlaywrightCheckSuiteResource)(nil)
 	_ resource.ResourceWithUpgradeState = (*PlaywrightCheckSuiteResource)(nil)
 	_ resource.ResourceWithImportState  = (*PlaywrightCheckSuiteResource)(nil)
+	_ resource.ResourceWithModifyPlan   = (*PlaywrightCheckSuiteResource)(nil)
 )
 
 // NewPlaywrightCheckSuiteResource returns a new checkly_playwright_check_suite
@@ -101,11 +102,12 @@ var playwrightCheckSuiteBundleAttrTypes = map[string]attr.Type{
 // PlaywrightCheckSuiteRuntimeModel describes the runtime attribute data
 // model.
 type PlaywrightCheckSuiteRuntimeModel struct {
-	AutoDetect types.Bool   `tfsdk:"auto_detect"`
-	WorkingDir types.String `tfsdk:"working_dir"`
-	Steps      types.Object `tfsdk:"steps"`
-	Playwright types.Object `tfsdk:"playwright"`
-	Engine     types.Object `tfsdk:"engine"`
+	AutoDetect     types.Bool   `tfsdk:"auto_detect"`
+	WorkingDir     types.String `tfsdk:"working_dir"`
+	Steps          types.Object `tfsdk:"steps"`
+	Playwright     types.Object `tfsdk:"playwright"`
+	Engine         types.Object `tfsdk:"engine"`
+	ResolvedEngine types.Object `tfsdk:"resolved_engine"`
 }
 
 // PlaywrightCheckSuiteRuntimeStepsModel describes the runtime.steps attribute
@@ -168,12 +170,18 @@ var playwrightCheckSuiteRuntimeEngineAttrTypes = map[string]attr.Type{
 	"version": types.StringType,
 }
 
+// playwrightCheckSuiteRuntimeResolvedEngineAttrTypes are the attribute types
+// of runtime.resolved_engine. They match runtime.engine, but the values are
+// the ones Checkly resolved rather than the configured ones.
+var playwrightCheckSuiteRuntimeResolvedEngineAttrTypes = playwrightCheckSuiteRuntimeEngineAttrTypes
+
 var playwrightCheckSuiteRuntimeAttrTypes = map[string]attr.Type{
-	"auto_detect": types.BoolType,
-	"working_dir": types.StringType,
-	"steps":       types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimeStepsAttrTypes},
-	"playwright":  types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimePlaywrightAttrTypes},
-	"engine":      types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimeEngineAttrTypes},
+	"auto_detect":     types.BoolType,
+	"working_dir":     types.StringType,
+	"steps":           types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimeStepsAttrTypes},
+	"playwright":      types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimePlaywrightAttrTypes},
+	"engine":          types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimeEngineAttrTypes},
+	"resolved_engine": types.ObjectType{AttrTypes: playwrightCheckSuiteRuntimeResolvedEngineAttrTypes},
 }
 
 func (r *PlaywrightCheckSuiteResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -335,9 +343,14 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 						Description: "The JavaScript engine used to run the Playwright tests. " +
 							"When `auto_detect` is enabled, no engine is set, and the code bundle has a " +
 							"lockfile at its root, the engine is detected from files at the bundle root. " +
-							"Node is taken from the first of `.node-version`, `.nvmrc`, `.tool-versions`, " +
-							"the `volta.node` pin in `package.json`, then `engines.node` in `package.json`; " +
-							"Bun from the first of `.tool-versions`, `.bun-version`, then `engines.bun`. " +
+							"Node.js is taken from the first of `devEngines.runtime` in `package.json`, " +
+							"`engines.runtime` in `package.json`, `.node-version`, `.nvmrc`, `.tool-versions`, " +
+							"the `volta.node` pin in `package.json`, then `engines.node` in `package.json`. " +
+							"A `runtime` field counts its first entry named `node` with a non-empty `version`. " +
+							"A version manager alias such as `lts/*` in `.node-version`, `.nvmrc` or " +
+							"`.tool-versions` is skipped. " +
+							"The detected Node.js version is sent as written, without a leading `v`. " +
+							"Bun is taken from the first of `.tool-versions`, `.bun-version`, then `engines.bun`. " +
 							"When both are found, the engine matching the lockfile's package manager wins. " +
 							"`volta.extends` is not followed.",
 						Attributes: map[string]schema.Attribute{
@@ -350,11 +363,41 @@ func (r *PlaywrightCheckSuiteResource) Schema(ctx context.Context, req resource.
 							},
 							"version": schema.StringAttribute{
 								Required: true,
-								Description: `The engine version (e.g. "22", "24", "26" for node; "1.3", "1.4" for bun). ` +
-									`Use "1" for bun to run the newest Bun 1.x available.`,
+								Description: "The engine version. " +
+									"With `node`, it takes any Node.js version or semver range, such as `\"24\"`, " +
+									"`\"24.11.0\"`, `\"^24.11.0\"` or `\">=22\"`. " +
+									"A version that the default release satisfies runs on the default release. " +
+									"Any other version runs on the newest major that has an available release satisfying it. " +
+									"Checkly refuses a version that no available release satisfies. " +
+									"`resolved_engine` shows the engine and release the check suite runs on. " +
+									"With `bun`, it takes a version such as `\"1.3\"` or `\"1.4\"`. " +
+									"Use `\"1\"` for bun to run the newest Bun 1.x available.",
 								Validators: []validator.String{
-									playwrightVersionFormatValidator{},
+									stringvalidator.LengthAtLeast(1),
+									playwrightBunVersionFormatValidator{},
 								},
+							},
+						},
+					},
+					"resolved_engine": schema.SingleNestedAttribute{
+						Computed: true,
+						Description: "The engine that runs the check suite. " +
+							"Checkly resolves it from `engine` each time the check suite is created or updated. " +
+							"A check suite without an engine runs on Checkly's default engine.",
+						Attributes: map[string]schema.Attribute{
+							"name": schema.StringAttribute{
+								Computed:    true,
+								Description: "The engine name, `node` or `bun`.",
+							},
+							"version": schema.StringAttribute{
+								Computed: true,
+								Description: "The Node.js release that runs the check suite. " +
+									"Checkly resolves it from `engine.version` among the releases available " +
+									"where the check suite runs. " +
+									"A check suite without an engine runs on the default release. " +
+									"So does one whose version is outside the versions Checkly supports. " +
+									"It is null when the engine is `bun`. " +
+									"It is also null when no available release satisfied the version at the last update.",
 							},
 						},
 					},
@@ -390,6 +433,52 @@ func (r *PlaywrightCheckSuiteResource) UpgradeState(ctx context.Context) map[int
 
 func (r *PlaywrightCheckSuiteResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = clientFromProviderData(req.ProviderData, &resp.Diagnostics)
+}
+
+// ModifyPlan plans the stored runtime.resolved_engine when the plan changes
+// nothing else, and an unknown one when it has an update. Checkly resolves the
+// engine again on every write. The framework marks unconfigured computed
+// attributes unknown only when Terraform's proposed state differs from the
+// stored one, before any plan modifier runs. Terraform proposes a configured
+// runtime without the values the runtime plan modifier resolves, so the
+// proposed state differs even when nothing changes, and the runtime plan
+// modifier plans resolved_engine as unknown for that reason. Another plan
+// modifier can also add an update to a proposed state that equals the stored
+// one. Comparing the whole plan with the stored state covers both.
+func (r *PlaywrightCheckSuiteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	runtimePath := tfpath.Root("runtime")
+
+	var planned, stored types.Object
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, runtimePath, &planned)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, runtimePath, &stored)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// An unknown runtime is resolved from the API after apply as a whole,
+	// and a null one has no resolved engine to plan.
+	if planned.IsNull() || planned.IsUnknown() || stored.IsNull() || stored.IsUnknown() {
+		return
+	}
+
+	resolvedEngine := runtimePath.AtName("resolved_engine")
+
+	unchanged := req.Plan
+	resp.Diagnostics.Append(unchanged.SetAttribute(ctx, resolvedEngine, stored.Attributes()["resolved_engine"])...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if unchanged.Raw.Equal(req.State.Raw) {
+		resp.Plan = unchanged
+		return
+	}
+
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, resolvedEngine, types.ObjectUnknown(playwrightCheckSuiteRuntimeResolvedEngineAttrTypes))...)
 }
 
 func (r *PlaywrightCheckSuiteResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -631,10 +720,11 @@ func playwrightCheckSuiteFromModel(
 }
 
 // playwrightCheckSuiteFinalizeState resolves the values that remain unknown
-// in the plan after apply. The runtime attribute is normally fully known at
-// plan time (the plan modifier resolves it from the code bundle metadata);
-// only when the configuration contained unknown values is it rebuilt from
-// the API response.
+// in the plan after apply. runtime.resolved_engine always comes from the API
+// response, since Checkly resolves it on every write. The rest of the runtime
+// is normally fully known at plan time (the plan modifier resolves it from
+// the code bundle metadata); only when the configuration contained unknown
+// values is it rebuilt from the API response.
 func playwrightCheckSuiteFinalizeState(
 	ctx context.Context,
 	model *PlaywrightCheckSuiteResourceModel,
@@ -647,6 +737,15 @@ func playwrightCheckSuiteFinalizeState(
 		alertSettings = &sent
 	}
 	model.AlertSettings = alertSettingsToObject(ctx, *alertSettings, model.AlertSettings, diags)
+
+	if !model.Runtime.IsNull() && !model.Runtime.IsUnknown() {
+		attributes := model.Runtime.Attributes()
+		attributes["resolved_engine"] = playwrightCheckSuiteResolvedEngineFromAPI(check, diags)
+
+		runtime, d := types.ObjectValue(playwrightCheckSuiteRuntimeAttrTypes, attributes)
+		diags.Append(d...)
+		model.Runtime = runtime
+	}
 
 	if valueContainsUnknown(ctx, model.Runtime) {
 		model.Runtime = playwrightCheckSuiteRuntimeFromAPI(ctx, check, model.Runtime, diags)
@@ -798,15 +897,38 @@ func playwrightCheckSuiteRuntimeFromAPI(
 	}
 
 	runtime, d := types.ObjectValue(playwrightCheckSuiteRuntimeAttrTypes, map[string]attr.Value{
-		"auto_detect": types.BoolValue(autoDetect),
-		"working_dir": workingDir,
-		"steps":       steps,
-		"playwright":  playwright,
-		"engine":      engine,
+		"auto_detect":     types.BoolValue(autoDetect),
+		"working_dir":     workingDir,
+		"steps":           steps,
+		"playwright":      playwright,
+		"engine":          engine,
+		"resolved_engine": playwrightCheckSuiteResolvedEngineFromAPI(check, diags),
 	})
 	diags.Append(d...)
 
 	return runtime
+}
+
+// playwrightCheckSuiteResolvedEngineFromAPI converts the engine and release
+// that Checkly resolved for the check to the runtime.resolved_engine value.
+// It is null when the API reports neither.
+func playwrightCheckSuiteResolvedEngineFromAPI(check *checkly.PlaywrightCheck, diags *diag.Diagnostics) types.Object {
+	if check.ResolvedEngine == nil && check.ResolvedEngineVersion == nil {
+		return types.ObjectNull(playwrightCheckSuiteRuntimeResolvedEngineAttrTypes)
+	}
+
+	name := types.StringNull()
+	if check.ResolvedEngine != nil {
+		name = types.StringValue(string(*check.ResolvedEngine))
+	}
+
+	resolvedEngine, d := types.ObjectValue(playwrightCheckSuiteRuntimeResolvedEngineAttrTypes, map[string]attr.Value{
+		"name":    name,
+		"version": types.StringPointerValue(check.ResolvedEngineVersion),
+	})
+	diags.Append(d...)
+
+	return resolvedEngine
 }
 
 // playwrightCheckSuitePriorInstall extracts the install step from a prior
@@ -1147,12 +1269,16 @@ func playwrightCheckSuiteResolveRuntime(
 		diags.Append(d...)
 	}
 
+	// Checkly resolves the engine on every write, so only the API response
+	// after apply knows it. ModifyPlan plans the stored value when nothing
+	// else changes.
 	runtime, d := types.ObjectValue(playwrightCheckSuiteRuntimeAttrTypes, map[string]attr.Value{
-		"auto_detect": types.BoolValue(autoDetect),
-		"working_dir": workingDir,
-		"steps":       steps,
-		"playwright":  playwright,
-		"engine":      engine,
+		"auto_detect":     types.BoolValue(autoDetect),
+		"working_dir":     workingDir,
+		"steps":           steps,
+		"playwright":      playwright,
+		"engine":          engine,
+		"resolved_engine": types.ObjectUnknown(playwrightCheckSuiteRuntimeResolvedEngineAttrTypes),
 	})
 	diags.Append(d...)
 

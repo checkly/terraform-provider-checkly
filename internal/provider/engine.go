@@ -21,22 +21,26 @@ type EngineDetectionResult struct {
 	Notices    []string
 }
 
-func parseNodeVersionFile(content []byte) string {
-	s := strings.TrimSpace(string(content))
-	s = strings.TrimPrefix(s, "v")
-	return s
+// normalizeNodeVersion returns a Node.js version as the provider sends it:
+// trimmed and without a leading "v". Checkly resolves the result or refuses
+// it. The provider does not validate it.
+func normalizeNodeVersion(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(raw), "v")
 }
 
-func parseNvmrcFile(content []byte) string {
-	s := strings.TrimSpace(string(content))
-	if s == "" {
+func isVersionManagerAlias(value string) bool {
+	return strings.HasPrefix(value, "lts/") || value == "lts" || value == "node" || value == "stable" || value == "latest"
+}
+
+// versionFileNodeValue returns the Node.js value of a version file. A
+// version-manager alias such as "lts/*" is skipped. Detection then falls
+// through to the next source.
+func versionFileNodeValue(raw string) string {
+	value := strings.TrimSpace(raw)
+	if isVersionManagerAlias(value) {
 		return ""
 	}
-	if strings.HasPrefix(s, "lts/") || s == "lts" || s == "node" || s == "stable" || s == "latest" {
-		return ""
-	}
-	s = strings.TrimPrefix(s, "v")
-	return s
+	return value
 }
 
 func parseToolVersionsFile(content []byte) (nodeVersion string, bunVersion string) {
@@ -52,7 +56,7 @@ func parseToolVersionsFile(content []byte) (nodeVersion string, bunVersion strin
 		switch parts[0] {
 		case "nodejs":
 			if nodeVersion == "" {
-				nodeVersion = strings.TrimPrefix(parts[1], "v")
+				nodeVersion = parts[1]
 			}
 		case "bun":
 			if bunVersion == "" {
@@ -69,54 +73,64 @@ func parseBunVersionFile(content []byte) string {
 	return s
 }
 
-func parsePackageJSONEngines(content []byte) (nodeRange string, bunRange string) {
-	var pkg struct {
-		Engines struct {
-			Node string `json:"node"`
-			Bun  string `json:"bun"`
-		} `json:"engines"`
-	}
-	if err := json.Unmarshal(content, &pkg); err != nil {
-		return "", ""
-	}
-	return pkg.Engines.Node, pkg.Engines.Bun
+// packageJSONEngineFields holds the engine fields of the root package.json.
+// A field that is absent or not a string is empty.
+type packageJSONEngineFields struct {
+	DevEnginesRuntime string
+	EnginesRuntime    string
+	VoltaNode         string
+	EnginesNode       string
+	EnginesBun        string
 }
 
-// parsePackageJSONVoltaNode returns the Node version pinned by Volta in
-// package.json ("volta": {"node": "24.17.0"}), or "" when absent. Volta can
-// also pin package managers (volta.npm, volta.yarn, volta.pnpm) but never
-// Bun, so volta.node is the only key relevant to engine detection. A "volta.extends"
-// reference to another manifest is not followed: the code bundle archive
-// holds just the check's own directory, and an extends target normally
-// points at a workspace-root manifest that is not part of the archive.
-func parsePackageJSONVoltaNode(content []byte) string {
-	var pkg struct {
-		Volta struct {
-			Node string `json:"node"`
-		} `json:"volta"`
-	}
+func parsePackageJSONEngineFields(content []byte) packageJSONEngineFields {
+	var pkg map[string]any
 	if err := json.Unmarshal(content, &pkg); err != nil {
-		return ""
+		return packageJSONEngineFields{}
 	}
-	s := strings.TrimSpace(pkg.Volta.Node)
-	return strings.TrimPrefix(s, "v")
+	devEngines := jsonObjectField(pkg, "devEngines")
+	engines := jsonObjectField(pkg, "engines")
+	return packageJSONEngineFields{
+		DevEnginesRuntime: runtimeNodeVersion(devEngines["runtime"]),
+		EnginesRuntime:    runtimeNodeVersion(engines["runtime"]),
+		// "volta.extends" is not followed. The code bundle archive holds
+		// just the check's own directory. An extends target normally points
+		// at a workspace-root manifest outside it.
+		VoltaNode:   jsonStringField(jsonObjectField(pkg, "volta"), "node"),
+		EnginesNode: jsonStringField(engines, "node"),
+		EnginesBun:  jsonStringField(engines, "bun"),
+	}
 }
 
-func resolveNodeMajorVersion(raw string) string {
-	if raw == "" {
-		return ""
+func jsonObjectField(object map[string]any, key string) map[string]any {
+	value, _ := object[key].(map[string]any)
+	return value
+}
+
+func jsonStringField(object map[string]any, key string) string {
+	value, _ := object[key].(string)
+	return value
+}
+
+// runtimeNodeVersion returns the version of the first "node" entry whose
+// version is a non-empty string in a devEngines.runtime or engines.runtime
+// field. The field holds one entry or an array of them. An entry's onFail is
+// ignored.
+func runtimeNodeVersion(runtime any) string {
+	entries, ok := runtime.([]any)
+	if !ok {
+		entries = []any{runtime}
 	}
-	parts := strings.SplitN(raw, ".", 2)
-	major := parts[0]
-	if major == "" {
-		return ""
-	}
-	for _, c := range major {
-		if c < '0' || c > '9' {
-			return ""
+	for _, entry := range entries {
+		object, _ := entry.(map[string]any)
+		if jsonStringField(object, "name") != "node" {
+			continue
+		}
+		if version := jsonStringField(object, "version"); strings.TrimSpace(version) != "" {
+			return version
 		}
 	}
-	return major
+	return ""
 }
 
 func resolveBunVersion(raw string) string {
@@ -142,42 +156,32 @@ func extractVersionFromConstraint(constraint string) string {
 	return m
 }
 
-// resolveVersionForEngine resolves a raw version string using the engine rules.
+// resolveBunRawVersion resolves a raw Bun version through the Bun rules.
 // Returns the resolved version (or empty if denied/unparseable) and any notices.
-func resolveVersionForEngine(engineName string, rawVersion string) (string, []string) {
-	config, ok := engineConfigs[engineName]
-	if !ok {
-		return rawVersion, nil
-	}
-
-	var version string
-	if engineName == "node" {
-		version = resolveNodeMajorVersion(rawVersion)
-	} else {
-		version = resolveBunVersion(rawVersion)
-	}
+func resolveBunRawVersion(rawVersion string) (string, []string) {
+	version := resolveBunVersion(rawVersion)
 	if version == "" {
 		return "", nil
 	}
 
-	res := resolveEngineVersion(version, config)
+	res := resolveEngineVersion(version, engineConfigs["bun"])
 	if res.Denied {
 		return "", res.Notices
 	}
 	return res.Version, res.Notices
 }
 
-// resolveConstraintForEngine resolves a semver constraint (from package.json engines)
-// through the engine rules. Extracts the base version, then applies rules.
-func resolveConstraintForEngine(engineName string, constraint string) (string, []string) {
+// resolveBunConstraint resolves a semver constraint (from package.json
+// engines.bun) through the Bun rules. Extracts the base version, then applies
+// rules.
+func resolveBunConstraint(constraint string) (string, []string) {
 	// Try semver.minVersion first for accurate resolution
 	c, err := semver.NewConstraint(constraint)
 	if err == nil {
 		// Test versions from the rules' targets to find the best match
-		config := engineConfigs[engineName]
 		var best string
 		var bestVer *semver.Version
-		targets := collectTargets(config)
+		targets := collectTargets(engineConfigs["bun"])
 		for _, t := range targets {
 			sv, err := semver.NewVersion(t)
 			if err != nil {
@@ -191,7 +195,7 @@ func resolveConstraintForEngine(engineName string, constraint string) (string, [
 			}
 		}
 		if best != "" {
-			return resolveVersionForEngine(engineName, best)
+			return resolveBunRawVersion(best)
 		}
 	}
 
@@ -200,7 +204,7 @@ func resolveConstraintForEngine(engineName string, constraint string) (string, [
 	if extracted == "" {
 		return "", nil
 	}
-	return resolveVersionForEngine(engineName, extracted)
+	return resolveBunRawVersion(extracted)
 }
 
 // collectTargets returns all unique target versions from the rules (plus default).
@@ -220,6 +224,30 @@ func collectTargets(config engineVersionConfig) []string {
 	return targets
 }
 
+// detectNode returns the Node.js version of the first source that holds one,
+// as the provider sends it, and the name of that source. Both are empty when
+// no source holds one.
+func detectNode(files map[string][]byte, pkg packageJSONEngineFields, toolVersionsNode string) (version string, source string) {
+	sources := []struct {
+		value  string
+		source string
+	}{
+		{pkg.DevEnginesRuntime, "package.json devEngines.runtime"},
+		{pkg.EnginesRuntime, "package.json engines.runtime"},
+		{versionFileNodeValue(string(files[".node-version"])), ".node-version"},
+		{versionFileNodeValue(string(files[".nvmrc"])), ".nvmrc"},
+		{versionFileNodeValue(toolVersionsNode), ".tool-versions"},
+		{pkg.VoltaNode, "package.json volta.node"},
+		{pkg.EnginesNode, "package.json engines.node"},
+	}
+	for _, s := range sources {
+		if version := normalizeNodeVersion(s.value); version != "" {
+			return version, s.source
+		}
+	}
+	return "", ""
+}
+
 func detectEngine(files map[string][]byte, packageManager string) *EngineDetectionResult {
 	preferBun := packageManager == "bun"
 
@@ -233,50 +261,31 @@ func detectEngine(files map[string][]byte, packageManager string) *EngineDetecti
 
 	var nodeCandidate, bunCandidate *candidate
 
-	tryNode := func(raw, source string) {
-		if nodeCandidate != nil {
-			return
-		}
-		resolved, notices := resolveVersionForEngine("node", raw)
-		nodeCandidate = &candidate{engine: "node", version: resolved, rawVersion: raw, source: source, notices: notices}
-	}
-
 	tryBun := func(raw, source string) {
 		if bunCandidate != nil {
 			return
 		}
-		resolved, notices := resolveVersionForEngine("bun", raw)
+		resolved, notices := resolveBunRawVersion(raw)
 		bunCandidate = &candidate{engine: "bun", version: resolved, rawVersion: raw, source: source, notices: notices}
 	}
 
-	// 1. .node-version (pinning file)
-	if raw, ok := files[".node-version"]; ok {
-		if parsed := parseNodeVersionFile(raw); parsed != "" {
-			tryNode(parsed, ".node-version")
-		}
+	var pkg packageJSONEngineFields
+	if raw, ok := files["package.json"]; ok {
+		pkg = parsePackageJSONEngineFields(raw)
 	}
 
-	// 2. .nvmrc (pinning file, only if no .node-version found)
-	if nodeCandidate == nil {
-		if raw, ok := files[".nvmrc"]; ok {
-			if parsed := parseNvmrcFile(raw); parsed != "" {
-				tryNode(parsed, ".nvmrc")
-			}
-		}
+	tvNodeVersion, tvBunVersion := parseToolVersionsFile(files[".tool-versions"])
+
+	if version, source := detectNode(files, pkg, tvNodeVersion); version != "" {
+		nodeCandidate = &candidate{engine: "node", version: version, rawVersion: version, source: source}
 	}
 
-	// 3. .tool-versions (pinning file)
-	if raw, ok := files[".tool-versions"]; ok {
-		tvNodeVersion, tvBunVersion := parseToolVersionsFile(raw)
-		if tvNodeVersion != "" && nodeCandidate == nil {
-			tryNode(tvNodeVersion, ".tool-versions")
-		}
-		if tvBunVersion != "" && bunCandidate == nil {
-			tryBun(tvBunVersion, ".tool-versions")
-		}
+	// 1. .tool-versions (pinning file)
+	if tvBunVersion != "" {
+		tryBun(tvBunVersion, ".tool-versions")
 	}
 
-	// 4. .bun-version (pinning file)
+	// 2. .bun-version (pinning file)
 	if bunCandidate == nil {
 		if raw, ok := files[".bun-version"]; ok {
 			if parsed := parseBunVersionFile(raw); parsed != "" {
@@ -285,32 +294,11 @@ func detectEngine(files map[string][]byte, packageManager string) *EngineDetecti
 		}
 	}
 
-	if raw, ok := files["package.json"]; ok {
-		// 5. package.json volta.node (pin — outranks the engines range, but
-		// loses to any dedicated version file). Like the other pinning
-		// sources, a value that cannot be resolved still claims the node
-		// candidate so the failure is reported rather than silently falling
-		// through to engines.node. This is stricter than .nvmrc, where aliases
-		// such as "lts/*" are skipped: Volta itself only ever writes exact
-		// versions, so an alias here is a broken pin worth surfacing.
-		if nodeCandidate == nil {
-			if pin := parsePackageJSONVoltaNode(raw); pin != "" {
-				resolved, notices := resolveConstraintForEngine("node", pin)
-				nodeCandidate = &candidate{engine: "node", version: resolved, rawVersion: pin, source: "package.json volta.node", notices: notices}
-			}
-		}
-
-		// 6. package.json engines (range file — only consulted when no pinning source was found for that engine)
-		nodeRange, bunRange := parsePackageJSONEngines(raw)
-		if nodeCandidate == nil && nodeRange != "" {
-			if resolved, notices := resolveConstraintForEngine("node", nodeRange); resolved != "" {
-				nodeCandidate = &candidate{engine: "node", version: resolved, rawVersion: nodeRange, source: "package.json engines.node", notices: notices}
-			}
-		}
-		if bunCandidate == nil && bunRange != "" {
-			if resolved, notices := resolveConstraintForEngine("bun", bunRange); resolved != "" {
-				bunCandidate = &candidate{engine: "bun", version: resolved, rawVersion: bunRange, source: "package.json engines.bun", notices: notices}
-			}
+	// 3. package.json engines.bun (range, only consulted when no pinning
+	// file was found)
+	if bunCandidate == nil && pkg.EnginesBun != "" {
+		if resolved, notices := resolveBunConstraint(pkg.EnginesBun); resolved != "" {
+			bunCandidate = &candidate{engine: "bun", version: resolved, rawVersion: pkg.EnginesBun, source: "package.json engines.bun", notices: notices}
 		}
 	}
 
