@@ -8,7 +8,7 @@ Releases from v1.6.7 through v1.32.0 are described in their
 [GitHub release notes](https://github.com/checkly/terraform-provider-checkly/releases)
 instead of this file.
 
-## [v2.1.0] - Unreleased
+## [v2.1.0](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.1.0) - 2026-12-03
 
 ### Added
 
