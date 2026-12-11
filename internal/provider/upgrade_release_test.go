@@ -106,10 +106,13 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 			if !c.skipImport {
 				steps = append(steps, resource.TestStep{
 					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-					Config:                   updated,
-					ResourceName:             address,
-					ImportState:              true,
-					ImportStateKind:          resource.ImportBlockWithID,
+					// The import block config names no provider source
+					// unless the config does, as the provider is set on the
+					// step rather than the test case.
+					Config:          checklyRequiredProvider + updated,
+					ResourceName:    address,
+					ImportState:     true,
+					ImportStateKind: resource.ImportBlockWithID,
 				})
 			}
 
@@ -128,3 +131,13 @@ func withCheck(step resource.TestStep, check resource.TestCheckFunc) resource.Te
 	step.Check = resource.ComposeTestCheckFunc(step.Check, check)
 	return step
 }
+
+const checklyRequiredProvider = `
+terraform {
+  required_providers {
+    checkly = {
+      source = "checkly/checkly"
+    }
+  }
+}
+`

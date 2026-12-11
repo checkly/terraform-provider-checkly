@@ -516,8 +516,7 @@ func TestAccSSLMonitorMinimalCleanReplan(t *testing.T) {
 // modes: "none" applies and re-plans clean; "auto" replaces it; removing
 // client_certificate plans "account_default", which the API stores as "auto";
 // an import with a config that omits client_certificate plans no changes;
-// switching from "explicit" to "none" clears the certificate ID; and "none"
-// with a certificate ID fails the plan.
+// and switching from "explicit" to "none" clears the certificate ID.
 func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 	const name = "checkly_ssl_monitor.test"
 
@@ -591,8 +590,16 @@ func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 				checkAPIMode(checkly.SSLClientCertificateMode("none")),
 			),
 		},
+	})
+}
+
+// TestAccSSLMonitorClientCertificateNoneWithID asserts that "none" with a
+// certificate ID fails the plan. It is a test of its own because the
+// post-test destroy runs with the last step's configuration.
+func TestAccSSLMonitorClientCertificateNoneWithID(t *testing.T) {
+	accTestCase(t, []resource.TestStep{
 		{
-			Config:      sslMonitorClientCertificateModeConfig("none") + sslMonitorClientCertificateNoneWithID,
+			Config:      sslMonitorClientCertificateNoneWithID,
 			PlanOnly:    true,
 			ExpectError: regexp.MustCompile(`Unexpected Client Certificate ID`),
 		},
