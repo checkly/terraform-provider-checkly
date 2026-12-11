@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"testing"
 
@@ -462,6 +463,83 @@ func TestAccSSLMonitorMinimalCleanReplan(t *testing.T) {
 	})
 }
 
+// TestAccSSLMonitorClientCertificateMode exercises the client certificate
+// modes: "none" applies and re-plans clean; "auto" replaces it; removing
+// client_certificate plans "account_default", which the API stores as "auto";
+// an import with a config that omits client_certificate plans no changes;
+// and "none" with a certificate ID fails the plan.
+func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
+	const name = "checkly_ssl_monitor.test"
+
+	var id string
+	captureID := func(s *terraform.State) error {
+		id = s.RootModule().Resources[name].Primary.ID
+		return nil
+	}
+	checkAPIMode := func(want checkly.SSLClientCertificateMode) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			monitor, err := testAccClient().GetSSLMonitor(context.Background(), id)
+			if err != nil {
+				return err
+			}
+			if got := monitor.Request.SSLConfig.ClientCertificateMode; got != want {
+				return fmt.Errorf("API mode = %q, want %q", got, want)
+			}
+			return nil
+		}
+	}
+
+	accTestCase(t, []resource.TestStep{
+		{
+			Config: sslMonitorClientCertificateModeConfig("none"),
+			Check: resource.ComposeTestCheckFunc(
+				captureID,
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "none"),
+				checkAPIMode(checkly.SSLClientCertificateMode("none")),
+			),
+		},
+		{
+			Config:             sslMonitorClientCertificateModeConfig("none"),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: false,
+		},
+		{
+			Config: sslMonitorClientCertificateModeConfig("auto"),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "auto"),
+				checkAPIMode(checkly.SSLClientCertificateModeAuto),
+			),
+		},
+		{
+			Config:             sslMonitorClientCertificateModeConfig("auto"),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: false,
+		},
+		{
+			Config: sslMonitor_minimal,
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "account_default"),
+				checkAPIMode(checkly.SSLClientCertificateModeAuto),
+			),
+		},
+		{
+			Config:             sslMonitor_minimal,
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: false,
+		},
+		{
+			ResourceName:    name,
+			ImportState:     true,
+			ImportStateKind: resource.ImportBlockWithID,
+		},
+		{
+			Config:      sslMonitorClientCertificateModeConfig("none") + sslMonitorClientCertificateNoneWithID,
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`must not be set when request.client_certificate.mode is "none"`),
+		},
+	})
+}
+
 // sslMonitorCheckBaselineRule checks the value and severity of a security
 // baseline rule in state. An empty value skips the value check, for rules
 // that have none.
@@ -809,6 +887,39 @@ const sslMonitor_disabledSecurityBaseline = `
 		hostname = "api.checklyhq.com"
 		security_baseline = {
 		  enabled = false
+		}
+	  }
+	}
+`
+
+func sslMonitorClientCertificateModeConfig(mode string) string {
+	return fmt.Sprintf(`
+	resource "checkly_ssl_monitor" "test" {
+	  name      = "ssl-client-certificate-mode"
+	  activated = true
+	  frequency = 60
+	  locations = ["us-east-1"]
+	  request = {
+		hostname = "api.checklyhq.com"
+		client_certificate = {
+		  mode = %q
+		}
+	  }
+	}
+`, mode)
+}
+
+const sslMonitorClientCertificateNoneWithID = `
+	resource "checkly_ssl_monitor" "none_with_id" {
+	  name      = "ssl-client-certificate-none-with-id"
+	  activated = true
+	  frequency = 60
+	  locations = ["us-east-1"]
+	  request = {
+		hostname = "api.checklyhq.com"
+		client_certificate = {
+		  mode                  = "none"
+		  client_certificate_id = "00000000-0000-0000-0000-000000000000"
 		}
 	  }
 	}
