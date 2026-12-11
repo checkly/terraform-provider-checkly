@@ -117,7 +117,7 @@ jobs:
       run: |
         set -euo pipefail
         sdkv2=$(sed -n 's/^const sdkv2ProviderVersion = "\(.*\)"$/\1/p' internal/provider/upgrade_sdkv2_test.go)
-        last=$(sed -n 's/^const lastReleaseProviderVersion = "\(.*\)"$/\1/p' internal/provider/upgrade_release_test.go)
+        last=$(sed -n 's/^const noStoredSSLClientCertificateModeProviderVersion = "\(.*\)"$/\1/p' internal/provider/upgrade_release_test.go)
         test -n "$sdkv2"
         test -n "$last"
         mirror="$RUNNER_TEMP/terraform-provider-mirror"

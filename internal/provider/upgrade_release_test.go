@@ -1,22 +1,24 @@
 package provider
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/checkly/checkly-go-sdk/v2"
 )
 
-// lastReleaseProviderVersion is the provider release that the release
-// upgrade tests apply before planning with this provider. The Build & Test
-// workflow reads this line to fill a provider mirror, so keep the line's
-// format.
-const lastReleaseProviderVersion = "2.1.0"
+// noStoredSSLClientCertificateModeProviderVersion is the last provider
+// release that sends no client certificate mode for "account_default", so
+// that the API stores none. Keep it at that release: a later release stores
+// "auto", and the upgrade test would no longer cover a monitor without a
+// stored mode. The Build & Test workflow reads this line to fill a provider
+// mirror, and CI installs registry.terraform.io/checkly/checkly only from
+// that mirror, so keep the line's format and don't test against other
+// releases without adding them to the mirror.
+const noStoredSSLClientCertificateModeProviderVersion = "2.1.0"
 
 // sslMonitorReleaseUpgradeCase is an SSL monitor configuration applied with
 // the last release and then with this provider.
@@ -24,8 +26,11 @@ type sslMonitorReleaseUpgradeCase struct {
 	// clientCertificate is the request.client_certificate line, if any.
 	clientCertificate string
 	withCertificate   bool
+	// releasedMode is the mode that the API stores after the apply with the
+	// earlier release.
+	releasedMode checkly.SSLClientCertificateMode
 	// skipImport skips the import step, for a configuration that an import
-	// can't match.
+	// plans an update for.
 	skipImport bool
 }
 
@@ -51,10 +56,12 @@ resource "checkly_ssl_monitor" "test" {
 }
 
 // TestAccUpgradeSSLMonitorClientCertificateFromLastRelease applies SSL
-// monitors with the last release, which stores an unset mode as no mode,
-// then plans them with this provider, which sends "auto" for it. The first
-// plan must be empty, an unrelated update must store "auto" and re-plan
-// clean, and an import with the same configuration must plan no changes.
+// monitors with a release that stores an unset mode as no mode, then plans
+// them with this provider, which sends "auto" for it. The first plan must be
+// empty, an unrelated update must store "auto" and re-plan clean, and an
+// import with the same configuration must plan no changes, except with an
+// explicit "auto", for which it plans an update to "auto" that changes
+// nothing in Checkly.
 func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 	t.Setenv(resource.EnvTfAccProviderNamespace, "checkly")
 
@@ -65,31 +72,13 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 		"account-default": {clientCertificate: `client_certificate = { mode = "account_default" }`},
 		// An import has no prior mode, so it reads "auto" as
 		// "account_default", the default.
-		"auto": {clientCertificate: `client_certificate = { mode = "auto" }`, skipImport: true},
+		"auto": {clientCertificate: `client_certificate = { mode = "auto" }`, releasedMode: checkly.SSLClientCertificateModeAuto, skipImport: true},
 	}
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			const address = "checkly_ssl_monitor.test"
 			slug := strings.ReplaceAll(name, " ", "-")
-
-			var id string
-			captureID := func(s *terraform.State) error {
-				id = s.RootModule().Resources[address].Primary.ID
-				return nil
-			}
-			checkAPIMode := func(want checkly.SSLClientCertificateMode) resource.TestCheckFunc {
-				return func(*terraform.State) error {
-					monitor, err := testAccClient().GetSSLMonitor(context.Background(), id)
-					if err != nil {
-						return err
-					}
-					if got := monitor.Request.SSLConfig.ClientCertificateMode; got != want {
-						return fmt.Errorf("API mode = %q, want %q", got, want)
-					}
-					return nil
-				}
-			}
 
 			released := c.config(slug, "before")
 			updated := c.config(slug, "after")
@@ -99,19 +88,14 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 					ExternalProviders: map[string]resource.ExternalProvider{
 						"checkly": {
 							Source:            "checkly/checkly",
-							VersionConstraint: lastReleaseProviderVersion,
+							VersionConstraint: noStoredSSLClientCertificateModeProviderVersion,
 						},
 					},
 					Config: released,
-					Check:  captureID,
+					Check:  sslMonitorCheckAPIClientCertificateMode(address, c.releasedMode),
 				},
 				upgradeStep(released, "", ""),
-				upgradeStep(updated, address, `description: "before" -> "after"`),
-				{
-					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-					Config:                   updated,
-					Check:                    checkAPIMode(checkly.SSLClientCertificateModeAuto),
-				},
+				withCheck(upgradeStep(updated, address, `description: "before" -> "after"`), sslMonitorCheckAPIClientCertificateMode(address, checkly.SSLClientCertificateModeAuto)),
 				{
 					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 					Config:                   updated,
@@ -137,4 +121,10 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 			})
 		})
 	}
+}
+
+// withCheck returns step with check run after its own Check.
+func withCheck(step resource.TestStep, check resource.TestCheckFunc) resource.TestStep {
+	step.Check = resource.ComposeTestCheckFunc(step.Check, check)
+	return step
 }
