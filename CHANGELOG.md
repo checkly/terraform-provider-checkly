@@ -14,6 +14,12 @@ instead of this file.
 
 - `checkly_heartbeat_monitor` and `checkly_heartbeat` have `heartbeat.expression` and `heartbeat.timezone` attributes, which expect a ping each time a five-field cron expression matches, read in an IANA time zone (`UTC` if not set), such as `0 15 * * 1-5` for 15:00 on every weekday. `expression` can't be combined with `period` or `period_unit`, and requires a `grace` greater than `0`. `period` and `period_unit` are now optional, and required when `expression` is not set. Switching a monitor between a period and an expression updates it in place.
 - `checkly_grpc_monitor` supports streaming methods. `request.messages` takes the ordered request messages of a client or bidirectional streaming method as a list of JSON messages, such as `[jsonencode({ name = "first" }), jsonencode({ name = "second" })]`, instead of `request.message`. `request.stream_termination` stops reading a server or bidirectional stream after `duration_seconds`, `max_messages` received messages, or whichever comes first, and a run that stops at a limit passes unless its assertions fail. Removing either attribute removes the setting from the monitor. The provider warns when `duration_seconds` reaches `degraded_response_time` or `max_response_time`, because the time spent reading a stream counts as response time.
+- `checkly_ssl_monitor` has a `request.client_certificate.mode` value `none`, which presents no client certificate. It can't be combined with `client_certificate_id`.
+
+### Fixed
+
+- `request.client_certificate.mode = "account_default"` of `checkly_ssl_monitor` was documented as sending no client certificate. It has always behaved like `auto`: the monitor presents the certificate in `client_certificate_id` if set, otherwise the account's stored certificate whose host matches `hostname`. The documentation now says so. Set `mode = "none"` to present no certificate.
+- The provider now always sends a client certificate mode for `checkly_ssl_monitor`, and sends `auto` for `account_default`. This changes no monitor's behaviour and plans no changes. A monitor set to `none` and then applied with an earlier provider release goes back to `auto`.
 
 ## [v2.1.0](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.1.0) - 2026-12-03
 

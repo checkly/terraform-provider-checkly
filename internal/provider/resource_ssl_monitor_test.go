@@ -6,7 +6,10 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
@@ -31,6 +34,144 @@ func sslMonitorTestRemoteBaseline() *checkly.SecurityBaseline {
 		RecommendedKeySizeBits:  &checkly.SSLBaselineKeySizeRule{Value: 8192, Severity: checkly.SSLBaselineSeverityFail},
 		OCSPMustStapleRespected: &checkly.SSLBaselineSeverityRule{Severity: checkly.SSLBaselineSeverityFail},
 		SCTPresent:              &checkly.SSLBaselineSeverityRule{Severity: checkly.SSLBaselineSeverityDegrade},
+	}
+}
+
+// sslMonitorTestClientCertificate returns a request.client_certificate value.
+func sslMonitorTestClientCertificate(mode string, id types.String) types.Object {
+	return types.ObjectValueMust(sslMonitorClientCertificateAttrTypes, map[string]attr.Value{
+		"mode":                  types.StringValue(mode),
+		"client_certificate_id": id,
+	})
+}
+
+// TestSSLMonitorClientCertificateFromObject asserts that every mode is sent,
+// with "account_default" and a null client_certificate sent as "auto".
+func TestSSLMonitorClientCertificateFromObject(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	certID := "cert-id"
+
+	for name, tc := range map[string]struct {
+		cert     types.Object
+		wantMode checkly.SSLClientCertificateMode
+		wantID   *string
+	}{
+		"null":                    {cert: types.ObjectNull(sslMonitorClientCertificateAttrTypes), wantMode: "auto"},
+		"account_default":         {cert: sslMonitorTestClientCertificate("account_default", types.StringNull()), wantMode: "auto"},
+		"account_default with id": {cert: sslMonitorTestClientCertificate("account_default", types.StringValue(certID)), wantMode: "auto", wantID: &certID},
+		"auto":                    {cert: sslMonitorTestClientCertificate("auto", types.StringNull()), wantMode: "auto"},
+		"explicit":                {cert: sslMonitorTestClientCertificate("explicit", types.StringValue(certID)), wantMode: "explicit", wantID: &certID},
+		"none":                    {cert: sslMonitorTestClientCertificate("none", types.StringNull()), wantMode: "none"},
+		"none with empty id":      {cert: sslMonitorTestClientCertificate("none", types.StringValue("")), wantMode: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var diags diag.Diagnostics
+			model := sslMonitorPriorRequest(ctx, sslMonitorRequestToObject(ctx, checkly.SSLRequest{SSLConfig: checkly.SSLConfig{Hostname: "example.com"}}, types.ObjectNull(sslMonitorRequestAttrTypes), &diags), &diags)
+			model.ClientCertificate = tc.cert
+			obj, d := types.ObjectValueFrom(ctx, sslMonitorRequestAttrTypes, model)
+			diags.Append(d...)
+
+			got := sslMonitorRequestFromObject(ctx, obj, &diags)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			if got.SSLConfig.ClientCertificateMode != tc.wantMode {
+				t.Errorf("mode = %q, want %q", got.SSLConfig.ClientCertificateMode, tc.wantMode)
+			}
+			if diff := cmp.Diff(tc.wantID, got.SSLClientCertificateID); diff != "" {
+				t.Errorf("unexpected certificate ID (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestSSLMonitorClientCertificateToObject asserts that no mode and "auto"
+// from the API keep a prior "auto" or "account_default" and are otherwise
+// read as "account_default", and that other modes are read as returned.
+func TestSSLMonitorClientCertificateToObject(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	noPrior := types.ObjectNull(sslMonitorClientCertificateAttrTypes)
+	prior := func(mode string) types.Object { return sslMonitorTestClientCertificate(mode, types.StringNull()) }
+
+	for name, tc := range map[string]struct {
+		remote checkly.SSLClientCertificateMode
+		prior  types.Object
+		want   string
+	}{
+		"no mode without prior":              {remote: "", prior: noPrior, want: "account_default"},
+		"auto without prior":                 {remote: "auto", prior: noPrior, want: "account_default"},
+		"no mode with prior auto":            {remote: "", prior: prior("auto"), want: "auto"},
+		"auto with prior auto":               {remote: "auto", prior: prior("auto"), want: "auto"},
+		"no mode with prior account_default": {remote: "", prior: prior("account_default"), want: "account_default"},
+		"auto with prior account_default":    {remote: "auto", prior: prior("account_default"), want: "account_default"},
+		"auto with prior none":               {remote: "auto", prior: prior("none"), want: "account_default"},
+		"none with prior account_default":    {remote: "none", prior: prior("account_default"), want: "none"},
+		"explicit with prior auto":           {remote: "explicit", prior: prior("auto"), want: "explicit"},
+		"none without prior":                 {remote: "none", prior: noPrior, want: "none"},
+		"explicit with unknown prior":        {remote: "explicit", prior: types.ObjectUnknown(sslMonitorClientCertificateAttrTypes), want: "explicit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var diags diag.Diagnostics
+			got := sslMonitorClientCertificateToObject(ctx, checkly.SSLRequest{SSLConfig: checkly.SSLConfig{ClientCertificateMode: tc.remote}}, tc.prior, &diags)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			want := sslMonitorTestClientCertificate(tc.want, types.StringNull())
+			if !got.Equal(want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestSSLMonitorClientCertificateValidator asserts that "explicit" requires a
+// certificate ID, that "none" rejects one, and that an unknown ID passes.
+func TestSSLMonitorClientCertificateValidator(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		value     types.Object
+		wantError string
+	}{
+		"null":                {value: types.ObjectNull(sslMonitorClientCertificateAttrTypes)},
+		"auto with id":        {value: sslMonitorTestClientCertificate("auto", types.StringValue("id"))},
+		"explicit with id":    {value: sslMonitorTestClientCertificate("explicit", types.StringValue("id"))},
+		"explicit unknown id": {value: sslMonitorTestClientCertificate("explicit", types.StringUnknown())},
+		"explicit without id": {value: sslMonitorTestClientCertificate("explicit", types.StringNull()), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`},
+		"explicit empty id":   {value: sslMonitorTestClientCertificate("explicit", types.StringValue("")), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`},
+		"none without id":     {value: sslMonitorTestClientCertificate("none", types.StringNull())},
+		"none empty id":       {value: sslMonitorTestClientCertificate("none", types.StringValue(""))},
+		"none unknown id":     {value: sslMonitorTestClientCertificate("none", types.StringUnknown())},
+		"none with id":        {value: sslMonitorTestClientCertificate("none", types.StringValue("id")), wantError: `request.client_certificate.client_certificate_id must not be set when request.client_certificate.mode is "none".`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			req := validator.ObjectRequest{
+				Path:        path.Root("request").AtName("client_certificate"),
+				ConfigValue: tc.value,
+			}
+			resp := &validator.ObjectResponse{}
+			sslMonitorClientCertificateValidator{}.ValidateObject(context.Background(), req, resp)
+
+			if tc.wantError == "" {
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("unexpected error: %v", resp.Diagnostics)
+				}
+				return
+			}
+			if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Detail() != tc.wantError {
+				t.Fatalf("expected error %q, got %v", tc.wantError, resp.Diagnostics)
+			}
+		})
 	}
 }
 
