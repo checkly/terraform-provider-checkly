@@ -115,6 +115,7 @@ func TestSSLMonitorClientCertificateToObject(t *testing.T) {
 		"auto with prior none":               {remote: "auto", prior: prior("none"), want: "account_default"},
 		"none with prior account_default":    {remote: "none", prior: prior("account_default"), want: "none"},
 		"explicit with prior auto":           {remote: "explicit", prior: prior("auto"), want: "explicit"},
+		"no mode with prior explicit":        {remote: "", prior: prior("explicit"), want: "account_default"},
 		"none without prior":                 {remote: "none", prior: noPrior, want: "none"},
 		"explicit with unknown prior":        {remote: "explicit", prior: types.ObjectUnknown(sslMonitorClientCertificateAttrTypes), want: "explicit"},
 	} {
@@ -177,19 +178,21 @@ func TestSSLMonitorClientCertificateValidator(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		value     types.Object
-		wantError string
+		value       types.Object
+		wantError   string
+		wantSummary string
 	}{
-		"null":                {value: types.ObjectNull(sslMonitorClientCertificateAttrTypes)},
-		"auto with id":        {value: sslMonitorTestClientCertificate("auto", types.StringValue("id"))},
-		"explicit with id":    {value: sslMonitorTestClientCertificate("explicit", types.StringValue("id"))},
-		"explicit unknown id": {value: sslMonitorTestClientCertificate("explicit", types.StringUnknown())},
-		"explicit without id": {value: sslMonitorTestClientCertificate("explicit", types.StringNull()), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`},
-		"explicit empty id":   {value: sslMonitorTestClientCertificate("explicit", types.StringValue("")), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`},
-		"none without id":     {value: sslMonitorTestClientCertificate("none", types.StringNull())},
-		"none empty id":       {value: sslMonitorTestClientCertificate("none", types.StringValue(""))},
-		"none unknown id":     {value: sslMonitorTestClientCertificate("none", types.StringUnknown())},
-		"none with id":        {value: sslMonitorTestClientCertificate("none", types.StringValue("id")), wantError: `request.client_certificate.client_certificate_id must not be set when request.client_certificate.mode is "none".`},
+		"null":                 {value: types.ObjectNull(sslMonitorClientCertificateAttrTypes)},
+		"auto with id":         {value: sslMonitorTestClientCertificate("auto", types.StringValue("id"))},
+		"explicit with id":     {value: sslMonitorTestClientCertificate("explicit", types.StringValue("id"))},
+		"explicit unknown id":  {value: sslMonitorTestClientCertificate("explicit", types.StringUnknown())},
+		"explicit without id":  {value: sslMonitorTestClientCertificate("explicit", types.StringNull()), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`, wantSummary: "Missing Client Certificate ID"},
+		"explicit empty id":    {value: sslMonitorTestClientCertificate("explicit", types.StringValue("")), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`, wantSummary: "Missing Client Certificate ID"},
+		"none without id":      {value: sslMonitorTestClientCertificate("none", types.StringNull())},
+		"none empty id":        {value: sslMonitorTestClientCertificate("none", types.StringValue(""))},
+		"none unknown id":      {value: sslMonitorTestClientCertificate("none", types.StringUnknown())},
+		"unknown mode with id": {value: types.ObjectValueMust(sslMonitorClientCertificateAttrTypes, map[string]attr.Value{"mode": types.StringUnknown(), "client_certificate_id": types.StringValue("id")})},
+		"none with id":         {value: sslMonitorTestClientCertificate("none", types.StringValue("id")), wantError: `request.client_certificate.client_certificate_id must not be set when request.client_certificate.mode is "none".`, wantSummary: "Unexpected Client Certificate ID"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -209,6 +212,14 @@ func TestSSLMonitorClientCertificateValidator(t *testing.T) {
 			}
 			if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Detail() != tc.wantError {
 				t.Fatalf("expected error %q, got %v", tc.wantError, resp.Diagnostics)
+			}
+			got := resp.Diagnostics.Errors()[0]
+			if got.Summary() != tc.wantSummary {
+				t.Errorf("summary = %q, want %q", got.Summary(), tc.wantSummary)
+			}
+			withPath, ok := got.(diag.DiagnosticWithPath)
+			if wantPath := path.Root("request").AtName("client_certificate").AtName("client_certificate_id"); !ok || !withPath.Path().Equal(wantPath) {
+				t.Errorf("error is not on %s: %v", wantPath, got)
 			}
 		})
 	}
@@ -538,6 +549,12 @@ func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 			Config:             sslMonitorClientCertificateModeConfig("auto"),
 			PlanOnly:           true,
 			ExpectNonEmptyPlan: false,
+		},
+		{
+			// From none, so that the next step can only store auto if the
+			// provider sends it.
+			Config: sslMonitorClientCertificateModeConfig("none"),
+			Check:  checkAPIMode(checkly.SSLClientCertificateMode("none")),
 		},
 		{
 			Config: sslMonitor_minimal,
