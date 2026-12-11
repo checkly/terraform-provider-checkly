@@ -535,7 +535,7 @@ func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 		{
 			Config:      sslMonitorClientCertificateModeConfig("none") + sslMonitorClientCertificateNoneWithID,
 			PlanOnly:    true,
-			ExpectError: regexp.MustCompile(`must not be set when request.client_certificate.mode is "none"`),
+			ExpectError: regexp.MustCompile(`Unexpected Client Certificate ID`),
 		},
 	})
 }
