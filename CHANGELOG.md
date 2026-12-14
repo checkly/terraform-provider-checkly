@@ -18,7 +18,7 @@ instead of this file.
 
 ### Changed
 
-- The provider always sends a client certificate mode for `checkly_ssl_monitor`, and sends `auto` for `account_default`. This changes no monitor's behaviour, and existing state plans no changes. Importing a monitor whose configuration sets `mode = "auto"` plans an update to `auto` that changes nothing in Checkly. Earlier releases reject `none`: to roll back, remove `mode = "none"` first, and the next apply with the earlier release stores no mode, which means `auto`.
+- The provider always sends a client certificate mode for `checkly_ssl_monitor`, and sends `auto` for `account_default`. This changes no monitor's behaviour, and existing state plans no changes. Importing a monitor whose configuration sets `mode = "auto"` plans an update to `auto` that changes nothing in Checkly. After a rollback to an earlier release, each monitor applied with this release plans one in-place update of `mode` from `auto` to `account_default`, which changes nothing in Checkly. Earlier releases reject `none`, so remove `mode = "none"` before rolling back; the next apply with the earlier release then stores no mode, which means `auto`.
 
 ### Fixed
 

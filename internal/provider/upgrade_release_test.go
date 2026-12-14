@@ -60,8 +60,8 @@ resource "checkly_ssl_monitor" "test" {
 // them with this provider, which sends "auto" for it. The first plan must be
 // empty, an unrelated update must store "auto" and re-plan clean, and an
 // import with the same configuration must plan no changes, except with an
-// explicit "auto", for which it plans an update to "auto" that changes
-// nothing in Checkly.
+// explicit "auto", for which it plans an update of only the mode, from
+// "account_default" to "auto".
 func TestAccUpgradeSSLMonitorClientCertificateFromNoStoredMode(t *testing.T) {
 	t.Setenv(resource.EnvTfAccProviderNamespace, "checkly")
 
