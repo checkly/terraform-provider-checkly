@@ -550,8 +550,8 @@ func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 			ExpectNonEmptyPlan: false,
 		},
 		{
-			// From none, so that the next step can only store auto if the
-			// provider sends it.
+			// From none, so that the next step stores auto only if the
+			// provider sends it: an omitted mode is stored as no mode.
 			Config: sslMonitorClientCertificateModeConfig("none"),
 			Check:  checkAPIMode(checkly.SSLClientCertificateMode("none")),
 		},
@@ -1015,7 +1015,11 @@ var sslMonitorTestCertificate = strings.ReplaceAll(upgradeCertificate, "{{id}}",
 // that the API stores for the SSL monitor at address.
 func sslMonitorCheckAPIClientCertificateMode(address string, want checkly.SSLClientCertificateMode) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
-		monitor, err := testAccClient().GetSSLMonitor(context.Background(), s.RootModule().Resources[address].Primary.ID)
+		rs, ok := s.RootModule().Resources[address]
+		if !ok {
+			return fmt.Errorf("%s not found in state", address)
+		}
+		monitor, err := testAccClient().GetSSLMonitor(context.Background(), rs.Primary.ID)
 		if err != nil {
 			return err
 		}

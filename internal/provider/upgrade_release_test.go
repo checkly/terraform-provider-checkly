@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 
 	"github.com/checkly/checkly-go-sdk/v2"
 )
@@ -29,9 +30,9 @@ type sslMonitorReleaseUpgradeCase struct {
 	// releasedMode is the mode that the API stores after the apply with the
 	// earlier release.
 	releasedMode checkly.SSLClientCertificateMode
-	// skipImport skips the import step, for a configuration that an import
-	// plans an update for.
-	skipImport bool
+	// importPlansUpdate is set for a configuration that an import plans an
+	// in-place update for.
+	importPlansUpdate bool
 }
 
 func (c sslMonitorReleaseUpgradeCase) config(name, description string) string {
@@ -72,7 +73,7 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 		"account-default": {clientCertificate: `client_certificate = { mode = "account_default" }`},
 		// An import has no prior mode, so it reads "auto" as
 		// "account_default", the default.
-		"auto": {clientCertificate: `client_certificate = { mode = "auto" }`, releasedMode: checkly.SSLClientCertificateModeAuto, skipImport: true},
+		"auto": {clientCertificate: `client_certificate = { mode = "auto" }`, releasedMode: checkly.SSLClientCertificateModeAuto, importPlansUpdate: true},
 	}
 
 	for name, c := range cases {
@@ -103,18 +104,25 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 					ExpectNonEmptyPlan:       false,
 				},
 			}
-			if !c.skipImport {
-				steps = append(steps, resource.TestStep{
-					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-					// The import block config names no provider source
-					// unless the config does, as the provider is set on the
-					// step rather than the test case.
-					Config:          checklyRequiredProvider + updated,
-					ResourceName:    address,
-					ImportState:     true,
-					ImportStateKind: resource.ImportBlockWithID,
-				})
+			importStep := resource.TestStep{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				// The import block config names no provider source unless
+				// the config does, as the provider is set on the step rather
+				// than the test case.
+				Config:          checklyRequiredProvider + updated,
+				ResourceName:    address,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithID,
 			}
+			if c.importPlansUpdate {
+				importStep.ExpectNonEmptyPlan = true
+				importStep.ImportPlanChecks = resource.ImportPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate),
+					},
+				}
+			}
+			steps = append(steps, importStep)
 
 			accTest(t, resource.TestCase{
 				PreCheck: func() {

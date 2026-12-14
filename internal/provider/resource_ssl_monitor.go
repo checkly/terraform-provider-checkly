@@ -422,8 +422,8 @@ func (r *SSLMonitorResource) Schema(ctx context.Context, req resource.SchemaRequ
 							int64validator.Between(1, 365),
 						},
 					},
-					// The attribute is computed so that removing it plans a
-					// reset to the default mode.
+					// The object default makes removing the attribute plan a
+					// reset to the default mode; Default requires Computed.
 					"client_certificate": schema.SingleNestedAttribute{
 						Optional:    true,
 						Computed:    true,
