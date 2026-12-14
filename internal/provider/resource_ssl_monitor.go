@@ -19,7 +19,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/checkly/checkly-go-sdk/v2"
 )
@@ -921,9 +920,9 @@ func sslMonitorPriorRequest(ctx context.Context, prior types.Object, diags *diag
 // "account_default" or "auto" and is otherwise read as "account_default",
 // the default.
 func sslMonitorClientCertificateToObject(ctx context.Context, r checkly.SSLRequest, prior types.Object, diags *diag.Diagnostics) types.Object {
-	var priorCert SSLMonitorClientCertificateModel
-	if !prior.IsNull() && !prior.IsUnknown() {
-		diags.Append(prior.As(ctx, &priorCert, basetypes.ObjectAsOptions{})...)
+	priorCert := objectAs[SSLMonitorClientCertificateModel](ctx, prior, diags)
+	if priorCert == nil {
+		priorCert = &SSLMonitorClientCertificateModel{}
 	}
 
 	mode := string(r.SSLConfig.ClientCertificateMode)

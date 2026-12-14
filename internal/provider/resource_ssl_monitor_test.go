@@ -521,52 +521,45 @@ func TestAccSSLMonitorMinimalCleanReplan(t *testing.T) {
 func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 	const name = "checkly_ssl_monitor.test"
 
-	checkAPIMode := func(want checkly.SSLClientCertificateMode) resource.TestCheckFunc {
-		return sslMonitorCheckAPIClientCertificateMode(name, want)
-	}
-
 	accTestCase(t, []resource.TestStep{
 		{
 			Config: sslMonitorClientCertificateModeConfig("none"),
 			Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "none"),
-				checkAPIMode(checkly.SSLClientCertificateMode("none")),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateMode("none")),
 			),
 		},
 		{
-			Config:             sslMonitorClientCertificateModeConfig("none"),
-			PlanOnly:           true,
-			ExpectNonEmptyPlan: false,
+			Config:   sslMonitorClientCertificateModeConfig("none"),
+			PlanOnly: true,
 		},
 		{
 			Config: sslMonitorClientCertificateModeConfig("auto"),
 			Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "auto"),
-				checkAPIMode(checkly.SSLClientCertificateModeAuto),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateModeAuto),
 			),
 		},
 		{
-			Config:             sslMonitorClientCertificateModeConfig("auto"),
-			PlanOnly:           true,
-			ExpectNonEmptyPlan: false,
+			Config:   sslMonitorClientCertificateModeConfig("auto"),
+			PlanOnly: true,
 		},
 		{
 			// From none, so that the next step stores auto only if the
 			// provider sends it: an omitted mode is stored as no mode.
 			Config: sslMonitorClientCertificateModeConfig("none"),
-			Check:  checkAPIMode(checkly.SSLClientCertificateMode("none")),
+			Check:  sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateMode("none")),
 		},
 		{
 			Config: sslMonitor_minimal,
 			Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "account_default"),
-				checkAPIMode(checkly.SSLClientCertificateModeAuto),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateModeAuto),
 			),
 		},
 		{
-			Config:             sslMonitor_minimal,
-			PlanOnly:           true,
-			ExpectNonEmptyPlan: false,
+			Config:   sslMonitor_minimal,
+			PlanOnly: true,
 		},
 		{
 			ResourceName:    name,
@@ -578,7 +571,7 @@ func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 			Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "explicit"),
 				resource.TestCheckResourceAttrPair(name, "request.client_certificate.client_certificate_id", "checkly_client_certificate.test", "id"),
-				checkAPIMode(checkly.SSLClientCertificateModeExplicit),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateModeExplicit),
 			),
 		},
 		{
@@ -588,7 +581,7 @@ func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
 			Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "none"),
 				resource.TestCheckNoResourceAttr(name, "request.client_certificate.client_certificate_id"),
-				checkAPIMode(checkly.SSLClientCertificateMode("none")),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateMode("none")),
 			),
 		},
 	})
@@ -960,53 +953,35 @@ const sslMonitor_disabledSecurityBaseline = `
 `
 
 func sslMonitorClientCertificateModeConfig(mode string) string {
-	return fmt.Sprintf(`
-	resource "checkly_ssl_monitor" "test" {
-	  name      = "ssl-client-certificate-mode"
-	  activated = true
-	  frequency = 60
-	  locations = ["us-east-1"]
-	  request = {
-		hostname = "api.checklyhq.com"
-		client_certificate = {
-		  mode = %q
-		}
-	  }
-	}
-`, mode)
+	return sslMonitorClientCertificateConfig("test", fmt.Sprintf("mode = %q", mode))
 }
 
-const sslMonitorClientCertificateNoneWithID = `
-	resource "checkly_ssl_monitor" "none_with_id" {
-	  name      = "ssl-client-certificate-none-with-id"
-	  activated = true
-	  frequency = 60
-	  locations = ["us-east-1"]
-	  request = {
-		hostname = "api.checklyhq.com"
-		client_certificate = {
+var sslMonitorClientCertificateNoneWithID = sslMonitorClientCertificateConfig("none_with_id", `
 		  mode                  = "none"
-		  client_certificate_id = "00000000-0000-0000-0000-000000000000"
-		}
-	  }
-	}
-`
+		  client_certificate_id = "00000000-0000-0000-0000-000000000000"`)
 
-const sslMonitorClientCertificateExplicitConfig = `
-	resource "checkly_ssl_monitor" "test" {
-	  name      = "ssl-client-certificate-mode"
+var sslMonitorClientCertificateExplicitConfig = sslMonitorClientCertificateConfig("test", `
+		  mode                  = "explicit"
+		  client_certificate_id = checkly_client_certificate.test.id`)
+
+// sslMonitorClientCertificateConfig is an SSL monitor at
+// checkly_ssl_monitor.<label> with body as its client_certificate.
+func sslMonitorClientCertificateConfig(label, body string) string {
+	return fmt.Sprintf(`
+	resource "checkly_ssl_monitor" %q {
+	  name      = "ssl-client-certificate-%s"
 	  activated = true
 	  frequency = 60
 	  locations = ["us-east-1"]
 	  request = {
 		hostname = "api.checklyhq.com"
 		client_certificate = {
-		  mode                  = "explicit"
-		  client_certificate_id = checkly_client_certificate.test.id
+		  %s
 		}
 	  }
 	}
-`
+`, label, label, body)
+}
 
 // sslMonitorTestCertificate is the upgrade tests' client certificate under a
 // path of its own.

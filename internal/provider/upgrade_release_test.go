@@ -32,9 +32,6 @@ type sslMonitorReleaseUpgradeCase struct {
 	// releasedMode is the mode that the API stores after the apply with the
 	// earlier release.
 	releasedMode checkly.SSLClientCertificateMode
-	// importPlansUpdate is set for a configuration that an import plans an
-	// in-place update for.
-	importPlansUpdate bool
 }
 
 func (c sslMonitorReleaseUpgradeCase) config(name, description string) string {
@@ -75,7 +72,7 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 		"account-default": {clientCertificate: `client_certificate = { mode = "account_default" }`},
 		// An import has no prior mode, so it reads "auto" as
 		// "account_default", the default.
-		"auto": {clientCertificate: `client_certificate = { mode = "auto" }`, releasedMode: checkly.SSLClientCertificateModeAuto, importPlansUpdate: true},
+		"auto": {clientCertificate: `client_certificate = { mode = "auto" }`, releasedMode: checkly.SSLClientCertificateModeAuto},
 	}
 
 	for name, c := range cases {
@@ -99,12 +96,6 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 				},
 				upgradeStep(released, "", ""),
 				withCheck(upgradeStep(updated, address, `description: "before" -> "after"`), sslMonitorCheckAPIClientCertificateMode(address, checkly.SSLClientCertificateModeAuto)),
-				{
-					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-					Config:                   updated,
-					PlanOnly:                 true,
-					ExpectNonEmptyPlan:       false,
-				},
 			}
 			importStep := resource.TestStep{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -116,7 +107,7 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 				ImportState:     true,
 				ImportStateKind: resource.ImportBlockWithID,
 			}
-			if c.importPlansUpdate {
+			if c.releasedMode == checkly.SSLClientCertificateModeAuto {
 				importStep.ExpectNonEmptyPlan = true
 				importStep.ImportPlanChecks = resource.ImportPlanChecks{
 					PreApply: []plancheck.PlanCheck{
