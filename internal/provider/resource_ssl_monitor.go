@@ -870,8 +870,9 @@ func sslMonitorRequestFromObject(ctx context.Context, obj types.Object, diags *d
 // sslMonitorRequestToObject converts the API representation of an SSL
 // request to the request attribute value. prior is the request value held
 // before the conversion (the plan on create/update, the state on read); it
-// preserves a configured empty client certificate ID and keeps an
-// unconfigured assertion set null.
+// preserves a configured empty client certificate ID, keeps a client
+// certificate mode of "auto" read back as "auto" rather than
+// "account_default", and keeps an unconfigured assertion set null.
 func sslMonitorRequestToObject(ctx context.Context, r checkly.SSLRequest, prior types.Object, diags *diag.Diagnostics) types.Object {
 	priorRequest := sslMonitorPriorRequest(ctx, prior, diags)
 

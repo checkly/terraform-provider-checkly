@@ -110,8 +110,9 @@ jobs:
 
     - name: Mirror the provider releases used by the upgrade tests
       # The upgrade tests install the last SDK v2 release and the last
-      # release that stores no client certificate mode in every subtest, and a single failed request
-      # to GitHub or the registry fails that subtest. Downloading them once,
+      # release that sends no client certificate mode for account_default
+      # in every subtest, and a single failed request to GitHub or the
+      # registry fails that subtest. Downloading them once,
       # with retries, into a local mirror that Terraform must install them
       # from keeps the tests off the network for them.
       run: |

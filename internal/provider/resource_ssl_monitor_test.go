@@ -513,7 +513,7 @@ func TestAccSSLMonitorMinimalCleanReplan(t *testing.T) {
 }
 
 // TestAccSSLMonitorClientCertificateMode exercises the client certificate
-// modes: "none" applies and re-plans clean; "auto" replaces it; removing
+// modes: "none" applies and re-plans clean; "auto" is then applied in place; removing
 // client_certificate plans "account_default", which the API stores as "auto";
 // an import with a config that omits client_certificate plans no changes;
 // and switching from "explicit" to "none" clears the certificate ID.
