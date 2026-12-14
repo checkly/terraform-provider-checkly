@@ -64,6 +64,7 @@ func TestSSLMonitorClientCertificateFromObject(t *testing.T) {
 		"account_default":         {cert: sslMonitorTestClientCertificate("account_default", types.StringNull()), wantMode: "auto"},
 		"account_default with id": {cert: sslMonitorTestClientCertificate("account_default", types.StringValue(certID)), wantMode: "auto", wantID: &certID},
 		"auto":                    {cert: sslMonitorTestClientCertificate("auto", types.StringNull()), wantMode: "auto"},
+		"auto with id":            {cert: sslMonitorTestClientCertificate("auto", types.StringValue(certID)), wantMode: "auto", wantID: &certID},
 		"explicit":                {cert: sslMonitorTestClientCertificate("explicit", types.StringValue(certID)), wantMode: "explicit", wantID: &certID},
 		"none":                    {cert: sslMonitorTestClientCertificate("none", types.StringNull()), wantMode: "none"},
 		"none with empty id":      {cert: sslMonitorTestClientCertificate("none", types.StringValue("")), wantMode: "none"},
