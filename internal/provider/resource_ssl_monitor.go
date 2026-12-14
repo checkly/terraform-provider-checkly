@@ -920,7 +920,9 @@ func sslMonitorPriorRequest(ctx context.Context, prior types.Object, diags *diag
 // "account_default" or "auto" and is otherwise read as "account_default",
 // the default.
 func sslMonitorClientCertificateToObject(ctx context.Context, r checkly.SSLRequest, prior types.Object, diags *diag.Diagnostics) types.Object {
-	priorCert := objectAs[SSLMonitorClientCertificateModel](ctx, prior, diags)
+	var priorDiags diag.Diagnostics
+	priorCert := objectAs[SSLMonitorClientCertificateModel](ctx, prior, &priorDiags)
+	diags.Append(priorDiags...)
 	if priorCert == nil {
 		priorCert = &SSLMonitorClientCertificateModel{}
 	}
