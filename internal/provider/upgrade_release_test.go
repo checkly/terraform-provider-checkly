@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -119,6 +121,7 @@ func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
 				importStep.ImportPlanChecks = resource.ImportPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate),
+						expectOnlyChange{address: address, path: "request.client_certificate.mode", before: "account_default", after: "auto"},
 					},
 				}
 			}
@@ -149,3 +152,59 @@ terraform {
   }
 }
 `
+
+// expectOnlyChange is a plan check that fails unless the planned change of
+// the resource at address changes only the attribute at path, from before
+// to after, with nothing unknown.
+type expectOnlyChange struct {
+	address       string
+	path          string
+	before, after any
+}
+
+func (c expectOnlyChange) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.address || rc.Change == nil {
+			continue
+		}
+		if containsTrue(rc.Change.AfterUnknown) {
+			resp.Error = fmt.Errorf("%s: expected no unknown values, got %s", c.address, planValueJSON(rc.Change.AfterUnknown))
+			return
+		}
+		changes := map[string][2]any{}
+		collectLeafChanges("", rc.Change.Before, rc.Change.After, changes)
+		want := map[string][2]any{c.path: {c.before, c.after}}
+		if !reflect.DeepEqual(changes, want) {
+			resp.Error = fmt.Errorf("%s: expected only %s to change from %q to %q, got %v", c.address, c.path, c.before, c.after, changes)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s: no planned change", c.address)
+}
+
+// collectLeafChanges adds to changes every value that differs between
+// before and after, keyed by its dotted path below prefix.
+func collectLeafChanges(prefix string, before, after any, changes map[string][2]any) {
+	beforeMap, beforeIsMap := before.(map[string]any)
+	afterMap, afterIsMap := after.(map[string]any)
+	if !beforeIsMap || !afterIsMap {
+		if !reflect.DeepEqual(before, after) {
+			changes[prefix] = [2]any{before, after}
+		}
+		return
+	}
+	keys := map[string]bool{}
+	for key := range beforeMap {
+		keys[key] = true
+	}
+	for key := range afterMap {
+		keys[key] = true
+	}
+	for key := range keys {
+		path := key
+		if prefix != "" {
+			path = prefix + "." + key
+		}
+		collectLeafChanges(path, beforeMap[key], afterMap[key], changes)
+	}
+}
