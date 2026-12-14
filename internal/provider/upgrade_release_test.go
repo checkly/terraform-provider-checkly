@@ -55,14 +55,14 @@ resource "checkly_ssl_monitor" "test" {
 	return config
 }
 
-// TestAccUpgradeSSLMonitorClientCertificateFromLastRelease applies SSL
+// TestAccUpgradeSSLMonitorClientCertificateFromNoStoredMode applies SSL
 // monitors with a release that stores an unset mode as no mode, then plans
 // them with this provider, which sends "auto" for it. The first plan must be
 // empty, an unrelated update must store "auto" and re-plan clean, and an
 // import with the same configuration must plan no changes, except with an
 // explicit "auto", for which it plans an update to "auto" that changes
 // nothing in Checkly.
-func TestAccUpgradeSSLMonitorClientCertificateFromLastRelease(t *testing.T) {
+func TestAccUpgradeSSLMonitorClientCertificateFromNoStoredMode(t *testing.T) {
 	t.Setenv(resource.EnvTfAccProviderNamespace, "checkly")
 
 	cases := map[string]sslMonitorReleaseUpgradeCase{
