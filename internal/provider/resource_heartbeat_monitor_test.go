@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
@@ -296,6 +298,89 @@ func TestAccHeartbeatMonitorScheduleConflicts(t *testing.T) {
 				expression = "0 9 1 * 1"
 				grace = 5`),
 			ExpectError: regexp.MustCompile(`(?s)restricts the day of month or the day of week, not both`),
+		},
+	})
+}
+
+func TestAccHeartbeatMonitorCronSchedule(t *testing.T) {
+	monitor := func(heartbeat string) string {
+		return `resource "checkly_heartbeat_monitor" "test" {
+			activated = false
+			name = "cron heartbeat monitor"
+			heartbeat = {
+				` + heartbeat + `
+			}
+		}`
+	}
+	const r = "checkly_heartbeat_monitor.test"
+	accTestCase(t, []resource.TestStep{
+		{
+			// The API stores the expression with single spaces and the time
+			// zone in canonical case; the harness's follow-up plan proves the
+			// configured forms stay without a diff.
+			Config: monitor(`
+				expression = "0  15 * * 1-5"
+				timezone = "europe/berlin"
+				grace = 30
+				grace_unit = "minutes"`),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(r, "heartbeat.expression", "0  15 * * 1-5"),
+				resource.TestCheckResourceAttr(r, "heartbeat.timezone", "europe/berlin"),
+				resource.TestCheckNoResourceAttr(r, "heartbeat.period"),
+				resource.TestCheckNoResourceAttr(r, "heartbeat.period_unit"),
+			),
+		},
+		{
+			// An import stores the API's forms.
+			ResourceName:            r,
+			ImportState:             true,
+			ImportStateVerify:       true,
+			ImportStateVerifyIgnore: []string{"heartbeat.expression", "heartbeat.timezone"},
+			ImportStateCheck: func(states []*terraform.InstanceState) error {
+				attrs := states[0].Attributes
+				if attrs["heartbeat.expression"] != "0 15 * * 1-5" || attrs["heartbeat.timezone"] != "Europe/Berlin" {
+					return fmt.Errorf("imported expression %q and timezone %q", attrs["heartbeat.expression"], attrs["heartbeat.timezone"])
+				}
+				return nil
+			},
+		},
+		{
+			Config: monitor(`
+				period = 1
+				period_unit = "days"
+				grace = 1
+				grace_unit = "hours"`),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(r, plancheck.ResourceActionUpdate)},
+			},
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(r, "heartbeat.period", "1"),
+				resource.TestCheckResourceAttr(r, "heartbeat.period_unit", "days"),
+				resource.TestCheckNoResourceAttr(r, "heartbeat.expression"),
+				resource.TestCheckNoResourceAttr(r, "heartbeat.timezone"),
+			),
+		},
+		{
+			// Without a time zone the expression is read in UTC.
+			Config: monitor(`
+				expression = "*/15 * * * *"
+				grace = 5
+				grace_unit = "minutes"`),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(r, plancheck.ResourceActionUpdate)},
+			},
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(r, "heartbeat.expression", "*/15 * * * *"),
+				resource.TestCheckNoResourceAttr(r, "heartbeat.timezone"),
+				resource.TestCheckNoResourceAttr(r, "heartbeat.period"),
+			),
+		},
+		{
+			// A cron heartbeat in UTC imports without a time zone, like the
+			// configuration that left it out.
+			ResourceName:      r,
+			ImportState:       true,
+			ImportStateVerify: true,
 		},
 	})
 }
