@@ -401,16 +401,14 @@ func heartbeatMonitorHeartbeatFromObject(ctx context.Context, obj types.Object, 
 // reports in its normalized form, so that they do not show a diff.
 func heartbeatMonitorHeartbeatToObject(ctx context.Context, heartbeat checkly.Heartbeat, prior types.Object, diags *diag.Diagnostics) types.Object {
 	priorModel := HeartbeatMonitorHeartbeatModel{Expression: types.StringNull(), Timezone: types.StringNull()}
-	if !prior.IsNull() && !prior.IsUnknown() {
-		if m := objectAs[HeartbeatMonitorHeartbeatModel](ctx, prior, diags); m != nil {
-			priorModel = *m
-		}
+	if m := objectAs[HeartbeatMonitorHeartbeatModel](ctx, prior, diags); m != nil {
+		priorModel = *m
 	}
 
 	obj, d := types.ObjectValue(heartbeatMonitorHeartbeatAttrTypes, map[string]attr.Value{
 		"period":      int64ValueOrNull(heartbeat.Period),
 		"period_unit": stringValueOrNull(string(heartbeat.PeriodUnit)),
-		"expression":  heartbeatMonitorExpression(heartbeat.Expression, priorModel.Expression),
+		"expression":  maintenanceWindowRepeatCron(heartbeat.Expression, priorModel.Expression),
 		"timezone":    heartbeatMonitorTimezone(heartbeat, priorModel.Timezone),
 		"grace":       types.Int64Value(int64(heartbeat.Grace)),
 		"grace_unit":  types.StringValue(string(heartbeat.GraceUnit)),
@@ -419,23 +417,6 @@ func heartbeatMonitorHeartbeatToObject(ctx context.Context, heartbeat checkly.He
 	diags.Append(d...)
 
 	return obj
-}
-
-// normalizeHeartbeatMonitorExpression returns a cron expression the way the
-// API stores it: trimmed, with one space between its fields.
-func normalizeHeartbeatMonitorExpression(expression string) string {
-	return strings.Join(strings.FieldsFunc(expression, isAPIWhitespace), " ")
-}
-
-// heartbeatMonitorExpression converts the cron expression from the API, which
-// stores it normalized. The prior value is kept when it normalizes to the
-// same expression.
-func heartbeatMonitorExpression(value string, prior types.String) types.String {
-	if value != "" && !prior.IsNull() && !prior.IsUnknown() && normalizeHeartbeatMonitorExpression(prior.ValueString()) == value {
-		return prior
-	}
-
-	return stringValueOrNull(value)
 }
 
 // heartbeatMonitorTimezone converts the time zone of a cron heartbeat from
@@ -457,7 +438,7 @@ const maxHeartbeatMonitorExpressionLength = 255
 // shape of a cron expression with, or an empty string. The API parses each
 // field itself on apply.
 func heartbeatMonitorExpressionError(expression string) string {
-	fields := strings.Split(normalizeHeartbeatMonitorExpression(expression), " ")
+	fields := strings.Split(normalizeMaintenanceWindowRepeatCron(expression), " ")
 	switch {
 	case utf16Length(expression) > maxHeartbeatMonitorExpressionLength:
 		return fmt.Sprintf("A cron expression must be at most %d characters, got: %d.", maxHeartbeatMonitorExpressionLength, utf16Length(expression))
