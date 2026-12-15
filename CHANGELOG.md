@@ -8,6 +8,12 @@ Releases from v1.6.7 through v1.32.0 are described in their
 [GitHub release notes](https://github.com/checkly/terraform-provider-checkly/releases)
 instead of this file.
 
+## [v2.2.0] - Unreleased
+
+### Added
+
+- `checkly_heartbeat_monitor` and `checkly_heartbeat` have `heartbeat.expression` and `heartbeat.timezone` attributes, which expect a ping each time a five-field cron expression matches, read in an IANA time zone (`UTC` if not set), such as `0 15 * * 1-5` for 15:00 on every weekday. `expression` can't be combined with `period` or `period_unit`, and requires a `grace` greater than `0`. `period` and `period_unit` are now optional, and required when `expression` is not set. Switching a monitor between a period and an expression updates it in place.
+
 ## [v2.1.0](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.1.0) - 2026-12-03
 
 ### Added

@@ -5,7 +5,9 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/checkly/checkly-go-sdk/v2"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -95,7 +97,7 @@ func TestAccHeartbeatMonitorMissingHeartbeatFields(t *testing.T) {
 	accTestCase(t, []resource.TestStep{
 		{
 			Config:      config,
-			ExpectError: regexp.MustCompile(`attributes "grace",\s+"grace_unit", "period", and "period_unit" are required`),
+			ExpectError: regexp.MustCompile(`attributes "grace" and\s+"grace_unit" are required`),
 		},
 	})
 }
@@ -241,6 +243,59 @@ func TestAccHeartbeatMonitorCreate(t *testing.T) {
 			ResourceName:      "checkly_heartbeat_monitor.test",
 			ImportState:       true,
 			ImportStateVerify: true,
+		},
+	})
+}
+
+func TestAccHeartbeatMonitorScheduleConflicts(t *testing.T) {
+	monitor := func(heartbeat string) string {
+		return `resource "checkly_heartbeat_monitor" "test" {
+			activated = true
+			name = "heartbeat monitor"
+			heartbeat = {
+				` + heartbeat + `
+				grace_unit = "minutes"
+			}
+		}`
+	}
+	accTestCase(t, []resource.TestStep{
+		{
+			Config:      monitor(`grace = 5`),
+			ExpectError: regexp.MustCompile(`A heartbeat needs either period and period_unit, or a cron expression.`),
+		},
+		{
+			Config: monitor(`
+				period = 1
+				period_unit = "days"
+				expression = "0 15 * * 1-5"
+				grace = 5`),
+			ExpectError: regexp.MustCompile(`Attribute "heartbeat.period" cannot be specified when "heartbeat.expression"\s+is specified`),
+		},
+		{
+			Config: monitor(`
+				period = 1
+				grace = 5`),
+			ExpectError: regexp.MustCompile(`(?s)Attribute "heartbeat.period_unit" must be specified when "heartbeat.period"\s+is specified`),
+		},
+		{
+			Config: monitor(`
+				period = 1
+				period_unit = "days"
+				timezone = "Europe/Berlin"
+				grace = 5`),
+			ExpectError: regexp.MustCompile(`(?s)Attribute "heartbeat.expression" must be specified when "heartbeat.timezone"\s+is specified`),
+		},
+		{
+			Config: monitor(`
+				expression = "0 15 * * 1-5"
+				grace = 0`),
+			ExpectError: regexp.MustCompile(`A heartbeat with a cron expression needs a grace greater than 0.`),
+		},
+		{
+			Config: monitor(`
+				expression = "0 9 1 * 1"
+				grace = 5`),
+			ExpectError: regexp.MustCompile(`(?s)restricts the day of month or the day of week, not both`),
 		},
 	})
 }
@@ -687,8 +742,22 @@ func TestHeartbeatMonitorDurationValidator(t *testing.T) {
 		return types.ObjectValueMust(heartbeatMonitorHeartbeatAttrTypes, map[string]attr.Value{
 			"period":      period,
 			"period_unit": periodUnit,
+			"expression":  types.StringNull(),
+			"timezone":    types.StringNull(),
 			"grace":       grace,
 			"grace_unit":  graceUnit,
+			"ping_token":  types.StringNull(),
+		})
+	}
+
+	cron := func(expression types.String, grace types.Int64) types.Object {
+		return types.ObjectValueMust(heartbeatMonitorHeartbeatAttrTypes, map[string]attr.Value{
+			"period":      types.Int64Null(),
+			"period_unit": types.StringNull(),
+			"expression":  expression,
+			"timezone":    types.StringNull(),
+			"grace":       grace,
+			"grace_unit":  types.StringValue("minutes"),
 			"ping_token":  types.StringNull(),
 		})
 	}
@@ -697,15 +766,16 @@ func TestHeartbeatMonitorDurationValidator(t *testing.T) {
 		value     types.Object
 		wantError string
 	}{
-		"null object": {value: types.ObjectNull(heartbeatMonitorHeartbeatAttrTypes)},
-		// Terraform rejects an empty heartbeat object before provider
-		// validation runs; with every member null there is nothing to check.
-		"all members null": {value: heartbeat(types.Int64Null(), types.StringNull(), types.Int64Null(), types.StringNull())},
-		"unknown period":   {value: heartbeat(types.Int64Unknown(), types.StringValue("seconds"), types.Int64Value(1), types.StringValue("hours"))},
-		"valid":            {value: heartbeat(types.Int64Value(1), types.StringValue("days"), types.Int64Value(1), types.StringValue("hours"))},
-		"period too short": {value: heartbeat(types.Int64Value(29), types.StringValue("seconds"), types.Int64Value(1), types.StringValue("hours")), wantError: "period must be between 30 seconds and 365 days"},
-		"period too long":  {value: heartbeat(types.Int64Value(366), types.StringValue("days"), types.Int64Value(1), types.StringValue("hours")), wantError: "period must be between 30 seconds and 365 days"},
-		"grace too long":   {value: heartbeat(types.Int64Value(1), types.StringValue("days"), types.Int64Value(366), types.StringValue("days")), wantError: "grace must be less than 365 days"},
+		"null object":                  {value: types.ObjectNull(heartbeatMonitorHeartbeatAttrTypes)},
+		"no schedule":                  {value: heartbeat(types.Int64Null(), types.StringNull(), types.Int64Value(1), types.StringValue("hours")), wantError: "A heartbeat needs either period and period_unit, or a cron expression."},
+		"unknown period":               {value: heartbeat(types.Int64Unknown(), types.StringValue("seconds"), types.Int64Value(1), types.StringValue("hours"))},
+		"valid":                        {value: heartbeat(types.Int64Value(1), types.StringValue("days"), types.Int64Value(1), types.StringValue("hours"))},
+		"period too short":             {value: heartbeat(types.Int64Value(29), types.StringValue("seconds"), types.Int64Value(1), types.StringValue("hours")), wantError: "period must be between 30 seconds and 365 days"},
+		"period too long":              {value: heartbeat(types.Int64Value(366), types.StringValue("days"), types.Int64Value(1), types.StringValue("hours")), wantError: "period must be between 30 seconds and 365 days"},
+		"grace too long":               {value: heartbeat(types.Int64Value(1), types.StringValue("days"), types.Int64Value(366), types.StringValue("days")), wantError: "grace must be less than 365 days"},
+		"cron":                         {value: cron(types.StringValue("0 15 * * 1-5"), types.Int64Value(30))},
+		"cron, no grace":               {value: cron(types.StringValue("0 15 * * 1-5"), types.Int64Value(0)), wantError: "A heartbeat with a cron expression needs a grace greater than 0."},
+		"unknown expression, no grace": {value: cron(types.StringUnknown(), types.Int64Value(0))},
 	}
 
 	for name, tt := range tests {
@@ -726,6 +796,86 @@ func TestHeartbeatMonitorDurationValidator(t *testing.T) {
 			}
 			if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Detail() != tt.wantError {
 				t.Fatalf("expected error %q, got %v", tt.wantError, resp.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestHeartbeatMonitorExpressionError(t *testing.T) {
+	tests := map[string]string{
+		"0 15 * * 1-5":     "",
+		"  */15  * * * * ": "",
+		"0 9 1 * *":        "",
+		"0 15 * *":         "A cron expression has five fields: minute, hour, day of month, month and day of week.",
+		"0 0 15 * * 1-5":   "A cron expression has five fields: minute, hour, day of month, month and day of week.",
+		"@daily":           "A cron expression has five fields: minute, hour, day of month, month and day of week.",
+		"0 9 1 * 1":        "A cron expression restricts the day of month or the day of week, not both: one of them must be *.",
+	}
+	for expression, want := range tests {
+		if got := heartbeatMonitorExpressionError(expression); got != want {
+			t.Errorf("heartbeatMonitorExpressionError(%q) = %q, want %q", expression, got, want)
+		}
+	}
+}
+
+func TestHeartbeatMonitorHeartbeatToObject(t *testing.T) {
+	ctx := context.Background()
+	prior := func(expression, timezone types.String) types.Object {
+		return types.ObjectValueMust(heartbeatMonitorHeartbeatAttrTypes, map[string]attr.Value{
+			"period":      types.Int64Null(),
+			"period_unit": types.StringNull(),
+			"expression":  expression,
+			"timezone":    timezone,
+			"grace":       types.Int64Value(30),
+			"grace_unit":  types.StringValue("minutes"),
+			"ping_token":  types.StringNull(),
+		})
+	}
+	cron := checkly.Heartbeat{Expression: "0 15 * * 1-5", Timezone: "Europe/Berlin", Grace: 30, GraceUnit: "minutes", PingToken: "token"}
+
+	tests := map[string]struct {
+		heartbeat                checkly.Heartbeat
+		prior                    types.Object
+		wantPeriod               types.Int64
+		wantPeriodUnit           types.String
+		wantExpression, wantZone types.String
+	}{
+		"imported cron heartbeat": {
+			heartbeat: cron, prior: types.ObjectNull(heartbeatMonitorHeartbeatAttrTypes),
+			wantPeriod: types.Int64Null(), wantPeriodUnit: types.StringNull(),
+			wantExpression: types.StringValue("0 15 * * 1-5"), wantZone: types.StringValue("Europe/Berlin"),
+		},
+		"configured forms that the API normalizes": {
+			heartbeat: cron, prior: prior(types.StringValue(" 0  15 * * 1-5"), types.StringValue("europe/berlin")),
+			wantPeriod: types.Int64Null(), wantPeriodUnit: types.StringNull(),
+			wantExpression: types.StringValue(" 0  15 * * 1-5"), wantZone: types.StringValue("europe/berlin"),
+		},
+		"default time zone": {
+			heartbeat:  checkly.Heartbeat{Expression: "0 15 * * 1-5", Timezone: "UTC", Grace: 30, GraceUnit: "minutes"},
+			prior:      prior(types.StringValue("0 15 * * 1-5"), types.StringNull()),
+			wantPeriod: types.Int64Null(), wantPeriodUnit: types.StringNull(),
+			wantExpression: types.StringValue("0 15 * * 1-5"), wantZone: types.StringNull(),
+		},
+		"period heartbeat": {
+			heartbeat:  checkly.Heartbeat{Period: 1, PeriodUnit: "days", Grace: 1, GraceUnit: "hours"},
+			prior:      prior(types.StringValue("0 15 * * 1-5"), types.StringValue("Europe/Berlin")),
+			wantPeriod: types.Int64Value(1), wantPeriodUnit: types.StringValue("days"),
+			wantExpression: types.StringNull(), wantZone: types.StringNull(),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var diags diag.Diagnostics
+			obj := heartbeatMonitorHeartbeatToObject(ctx, tt.heartbeat, tt.prior, &diags)
+			got := objectAs[HeartbeatMonitorHeartbeatModel](ctx, obj, &diags)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !got.Period.Equal(tt.wantPeriod) || !got.PeriodUnit.Equal(tt.wantPeriodUnit) ||
+				!got.Expression.Equal(tt.wantExpression) || !got.Timezone.Equal(tt.wantZone) {
+				t.Errorf("got period %s %s, expression %s, timezone %s; want %s %s, %s, %s",
+					got.Period, got.PeriodUnit, got.Expression, got.Timezone,
+					tt.wantPeriod, tt.wantPeriodUnit, tt.wantExpression, tt.wantZone)
 			}
 		})
 	}
