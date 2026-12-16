@@ -59,7 +59,7 @@ func TestAccHeartbeatMissingHeartbeatFields(t *testing.T) {
 	accTestCase(t, []resource.TestStep{
 		{
 			Config:      config,
-			ExpectError: regexp.MustCompile(`attributes "grace",\s+"grace_unit", "period", and "period_unit" are required`),
+			ExpectError: regexp.MustCompile(`attributes "grace" and\s+"grace_unit" are required`),
 		},
 	})
 }

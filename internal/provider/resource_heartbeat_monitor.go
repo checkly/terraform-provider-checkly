@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -65,6 +67,8 @@ type HeartbeatMonitorResourceModel struct {
 type HeartbeatMonitorHeartbeatModel struct {
 	Period     types.Int64  `tfsdk:"period"`
 	PeriodUnit types.String `tfsdk:"period_unit"`
+	Expression types.String `tfsdk:"expression"`
+	Timezone   types.String `tfsdk:"timezone"`
 	Grace      types.Int64  `tfsdk:"grace"`
 	GraceUnit  types.String `tfsdk:"grace_unit"`
 	PingToken  types.String `tfsdk:"ping_token"`
@@ -73,6 +77,8 @@ type HeartbeatMonitorHeartbeatModel struct {
 var heartbeatMonitorHeartbeatAttrTypes = map[string]attr.Type{
 	"period":      types.Int64Type,
 	"period_unit": types.StringType,
+	"expression":  types.StringType,
+	"timezone":    types.StringType,
 	"grace":       types.Int64Type,
 	"grace_unit":  types.StringType,
 	"ping_token":  types.StringType,
@@ -116,19 +122,45 @@ func (r *HeartbeatMonitorResource) Schema(ctx context.Context, req resource.Sche
 				},
 				Attributes: map[string]schema.Attribute{
 					"period": schema.Int64Attribute{
-						Required:    true,
-						Description: "How often you expect a ping to the ping URL. The combination of `period` and `period_unit` must be between 30 seconds and 365 days.",
+						Optional:    true,
+						Description: "How often you expect a ping to the ping URL. The combination of `period` and `period_unit` must be between 30 seconds and 365 days. Required when `expression` is not set, and can't be combined with `expression`.",
+						Validators: []validator.Int64{
+							int64validator.AlsoRequires(path.MatchRelative().AtParent().AtName("period_unit")),
+						},
 					},
 					"period_unit": schema.StringAttribute{
-						Required:    true,
-						Description: "The unit of `period`. " + heartbeatMonitorTimeUnitValues.String(),
+						Optional:    true,
+						Description: "The unit of `period`. " + heartbeatMonitorTimeUnitValues.String() + " Required with `period`.",
 						Validators: []validator.String{
 							stringvalidator.OneOf(heartbeatMonitorTimeUnitValues.Values()...),
+							stringvalidator.AlsoRequires(path.MatchRelative().AtParent().AtName("period")),
+						},
+					},
+					"expression": schema.StringAttribute{
+						Optional: true,
+						Description: "A cron expression that sets when you expect a ping, such as `0 15 * * 1-5` for 15:00 on every weekday. " +
+							"It has five fields: minute, hour, day of month, month and day of week, and is read in `timezone`. " +
+							"Each time it matches, a ping is expected within `grace`. Must be at most `255` characters. " +
+							"The day of month or the day of week must be `*`. Requires a `grace` greater than `0`. Can't be combined with `period` or `period_unit`.",
+						Validators: []validator.String{
+							stringvalidator.ConflictsWith(
+								path.MatchRelative().AtParent().AtName("period"),
+								path.MatchRelative().AtParent().AtName("period_unit"),
+							),
+							heartbeatMonitorExpressionValidator{},
+						},
+					},
+					"timezone": schema.StringAttribute{
+						Optional: true,
+						Description: "The IANA time zone that `expression` is read in, such as `Europe/Berlin`. Defaults to `UTC`. " +
+							"Requires `expression`.",
+						Validators: []validator.String{
+							stringvalidator.AlsoRequires(path.MatchRelative().AtParent().AtName("expression")),
 						},
 					},
 					"grace": schema.Int64Attribute{
 						Required:    true,
-						Description: "How long Checkly should wait before triggering any alerts when a ping does not arrive within the set period. Must be at least `0`, and the combination of `grace` and `grace_unit` must be at most 365 days.",
+						Description: "How long Checkly should wait before triggering any alerts when a ping does not arrive within the set period, or after each match of `expression`. Must be at least `0`, and the combination of `grace` and `grace_unit` must be at most 365 days. Must be greater than `0` when `expression` is set.",
 						Validators: []validator.Int64{
 							int64validator.AtLeast(0),
 						},
@@ -338,7 +370,7 @@ func heartbeatMonitorToModel(ctx context.Context, c *checkly.HeartbeatMonitor, m
 
 	model.AlertSettings = alertSettingsToObject(ctx, c.AlertSettings, model.AlertSettings, diags)
 	model.UseGlobalAlertSettings = types.BoolValue(c.UseGlobalAlertSettings)
-	model.Heartbeat = heartbeatMonitorHeartbeatToObject(ctx, c.Heartbeat, diags)
+	model.Heartbeat = heartbeatMonitorHeartbeatToObject(ctx, c.Heartbeat, model.Heartbeat, diags)
 	model.AlertChannelSubscriptions = alertChannelSubscriptionsToSet(ctx, c.AlertChannelSubscriptions, diags)
 	model.TriggerIncident = triggerIncidentToObject(ctx, c.TriggerIncident, diags)
 }
@@ -354,6 +386,8 @@ func heartbeatMonitorHeartbeatFromObject(ctx context.Context, obj types.Object, 
 	return checkly.Heartbeat{
 		Period:     int(model.Period.ValueInt64()),
 		PeriodUnit: checkly.HeartbeatUnit(model.PeriodUnit.ValueString()),
+		Expression: model.Expression.ValueString(),
+		Timezone:   model.Timezone.ValueString(),
 		Grace:      int(model.Grace.ValueInt64()),
 		GraceUnit:  checkly.HeartbeatUnit(model.GraceUnit.ValueString()),
 		PingToken:  model.PingToken.ValueString(),
@@ -361,11 +395,21 @@ func heartbeatMonitorHeartbeatFromObject(ctx context.Context, obj types.Object, 
 }
 
 // heartbeatMonitorHeartbeatToObject converts the API representation of a
-// heartbeat to the heartbeat attribute value.
-func heartbeatMonitorHeartbeatToObject(ctx context.Context, heartbeat checkly.Heartbeat, diags *diag.Diagnostics) types.Object {
+// heartbeat to the heartbeat attribute value. A cron heartbeat has no period
+// and a period heartbeat no expression or time zone, so those map to null.
+// The prior value is kept for an expression and a time zone that the API
+// reports in its normalized form, so that they do not show a diff.
+func heartbeatMonitorHeartbeatToObject(ctx context.Context, heartbeat checkly.Heartbeat, prior types.Object, diags *diag.Diagnostics) types.Object {
+	priorModel := HeartbeatMonitorHeartbeatModel{Expression: types.StringNull(), Timezone: types.StringNull()}
+	if m := objectAs[HeartbeatMonitorHeartbeatModel](ctx, prior, diags); m != nil {
+		priorModel = *m
+	}
+
 	obj, d := types.ObjectValue(heartbeatMonitorHeartbeatAttrTypes, map[string]attr.Value{
-		"period":      types.Int64Value(int64(heartbeat.Period)),
-		"period_unit": types.StringValue(string(heartbeat.PeriodUnit)),
+		"period":      int64ValueOrNull(heartbeat.Period),
+		"period_unit": stringValueOrNull(string(heartbeat.PeriodUnit)),
+		"expression":  maintenanceWindowRepeatCron(heartbeat.Expression, priorModel.Expression),
+		"timezone":    heartbeatMonitorTimezone(heartbeat, priorModel.Timezone),
 		"grace":       types.Int64Value(int64(heartbeat.Grace)),
 		"grace_unit":  types.StringValue(string(heartbeat.GraceUnit)),
 		"ping_token":  types.StringValue(heartbeat.PingToken),
@@ -375,15 +419,71 @@ func heartbeatMonitorHeartbeatToObject(ctx context.Context, heartbeat checkly.He
 	return obj
 }
 
+// heartbeatMonitorTimezone converts the time zone of a cron heartbeat from
+// the API, which stores canonical names and reports an unset time zone as
+// "UTC". A period heartbeat has no time zone.
+func heartbeatMonitorTimezone(heartbeat checkly.Heartbeat, prior types.String) types.String {
+	if heartbeat.Expression == "" {
+		return types.StringNull()
+	}
+
+	return maintenanceWindowTimezone(heartbeat.Timezone, prior)
+}
+
+// maxHeartbeatMonitorExpressionLength is the API's limit on the length of a
+// cron expression.
+const maxHeartbeatMonitorExpressionLength = 255
+
+// heartbeatMonitorExpressionError returns the message the API rejects the
+// shape of a cron expression with, or an empty string. The API parses each
+// field itself on apply.
+func heartbeatMonitorExpressionError(expression string) string {
+	fields := strings.Split(normalizeMaintenanceWindowRepeatCron(expression), " ")
+	switch {
+	case utf16Length(expression) > maxHeartbeatMonitorExpressionLength:
+		return fmt.Sprintf("A cron expression must be at most %d characters, got: %d.", maxHeartbeatMonitorExpressionLength, utf16Length(expression))
+	case len(fields) != 5:
+		return "A cron expression has five fields: minute, hour, day of month, month and day of week."
+	case fields[2] != "*" && fields[4] != "*":
+		return "A cron expression restricts the day of month or the day of week, not both: one of them must be *."
+	}
+	return ""
+}
+
+var _ validator.String = heartbeatMonitorExpressionValidator{}
+
+// heartbeatMonitorExpressionValidator rejects at plan time a cron expression
+// whose shape the API rejects.
+type heartbeatMonitorExpressionValidator struct{}
+
+func (v heartbeatMonitorExpressionValidator) Description(ctx context.Context) string {
+	return "value must be a cron expression of five fields that restricts the day of month or the day of week, not both"
+}
+
+func (v heartbeatMonitorExpressionValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v heartbeatMonitorExpressionValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	if message := heartbeatMonitorExpressionError(req.ConfigValue.ValueString()); message != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Cron Expression", message)
+	}
+}
+
 var _ validator.Object = heartbeatMonitorDurationValidator{}
 
-// heartbeatMonitorDurationValidator validates the period and grace durations
-// of the heartbeat attribute. The period must be between 30 seconds and 365 days,
-// and the grace period must be at most 365 days.
+// heartbeatMonitorDurationValidator validates the schedule and grace of the
+// heartbeat attribute. It needs a period or an expression. The period must be
+// between 30 seconds and 365 days, the grace period must be at most 365 days,
+// and greater than 0 with an expression.
 type heartbeatMonitorDurationValidator struct{}
 
 func (v heartbeatMonitorDurationValidator) Description(ctx context.Context) string {
-	return "period must be between 30 seconds and 365 days, and grace must be less than 365 days"
+	return "period or expression must be set, period must be between 30 seconds and 365 days, and grace must be less than 365 days, and greater than 0 with an expression"
 }
 
 func (v heartbeatMonitorDurationValidator) MarkdownDescription(ctx context.Context) string {
@@ -396,6 +496,14 @@ func (v heartbeatMonitorDurationValidator) ValidateObject(ctx context.Context, r
 	}
 
 	attrs := req.ConfigValue.Attributes()
+
+	if attrs["period"].IsNull() && attrs["expression"].IsNull() {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Missing Heartbeat Schedule",
+			"A heartbeat needs either period and period_unit, or a cron expression.",
+		)
+	}
 
 	period, periodOk := heartbeatMonitorDuration(attrs["period"], attrs["period_unit"])
 	if periodOk && (period < 30*time.Second || period > 365*24*time.Hour) {
@@ -412,6 +520,15 @@ func (v heartbeatMonitorDurationValidator) ValidateObject(ctx context.Context, r
 			req.Path.AtName("grace"),
 			"Invalid Attribute Value",
 			"grace must be less than 365 days",
+		)
+	}
+
+	expression, ok := attrs["expression"].(types.String)
+	if graceOk && grace <= 0 && ok && !expression.IsNull() && !expression.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(
+			req.Path.AtName("grace"),
+			"Invalid Attribute Value",
+			"A heartbeat with a cron expression needs a grace greater than 0.",
 		)
 	}
 }
