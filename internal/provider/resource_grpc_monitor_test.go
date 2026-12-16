@@ -842,6 +842,8 @@ func TestGRPCMonitorRequestWithDefaults(t *testing.T) {
 			"bfbs_content":       types.StringValue(""),
 			"method":             types.StringValue("a.B/C"),
 			"message":            types.StringValue(""),
+			"messages":           grpcMessagesValue{StringValue: types.StringNull()},
+			"stream_termination": types.ObjectNull(grpcMonitorStreamTerminationAttrTypes),
 			"metadata": types.SetValueMust(metadataType, []attr.Value{
 				types.ObjectValueMust(grpcMonitorMetadataAttrTypes, map[string]attr.Value{
 					"key":   types.StringValue("x-key"),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/float64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -28,7 +29,7 @@ import (
 )
 
 var grpcMonitorModeValues = allowedValues[string]{
-	{Value: "BEHAVIOR", Description: "invokes a unary method, requires `method`"},
+	{Value: "BEHAVIOR", Description: "invokes a unary or streaming method, requires `method`"},
 	{Value: "HEALTH", Description: "queries the standard gRPC health-check service, allows `service`"},
 }
 
@@ -99,22 +100,24 @@ type GRPCMonitorResourceModel struct {
 
 // GRPCMonitorRequestModel describes the request attribute data model.
 type GRPCMonitorRequestModel struct {
-	Host              types.String `tfsdk:"host"`
-	Port              types.Int64  `tfsdk:"port"`
-	IPFamily          types.String `tfsdk:"ip_family"`
-	GRPCMode          types.String `tfsdk:"grpc_mode"`
-	TLS               types.Bool   `tfsdk:"tls"`
-	SkipSSL           types.Bool   `tfsdk:"skip_ssl"`
-	Timeout           types.Int64  `tfsdk:"timeout"`
-	Encoding          types.String `tfsdk:"encoding"`
-	Service           types.String `tfsdk:"service"`
-	ServiceDefinition types.String `tfsdk:"service_definition"`
-	ProtoContent      types.String `tfsdk:"proto_content"`
-	BfbsContent       types.String `tfsdk:"bfbs_content"`
-	Method            types.String `tfsdk:"method"`
-	Message           types.String `tfsdk:"message"`
-	Metadata          types.Set    `tfsdk:"metadata"`
-	Assertions        types.Set    `tfsdk:"assertions"`
+	Host              types.String      `tfsdk:"host"`
+	Port              types.Int64       `tfsdk:"port"`
+	IPFamily          types.String      `tfsdk:"ip_family"`
+	GRPCMode          types.String      `tfsdk:"grpc_mode"`
+	TLS               types.Bool        `tfsdk:"tls"`
+	SkipSSL           types.Bool        `tfsdk:"skip_ssl"`
+	Timeout           types.Int64       `tfsdk:"timeout"`
+	Encoding          types.String      `tfsdk:"encoding"`
+	Service           types.String      `tfsdk:"service"`
+	ServiceDefinition types.String      `tfsdk:"service_definition"`
+	ProtoContent      types.String      `tfsdk:"proto_content"`
+	BfbsContent       types.String      `tfsdk:"bfbs_content"`
+	Method            types.String      `tfsdk:"method"`
+	Message           types.String      `tfsdk:"message"`
+	Messages          grpcMessagesValue `tfsdk:"messages"`
+	StreamTermination types.Object      `tfsdk:"stream_termination"`
+	Metadata          types.Set         `tfsdk:"metadata"`
+	Assertions        types.Set         `tfsdk:"assertions"`
 }
 
 // GRPCMonitorMetadataModel describes the data model of a request.metadata
@@ -144,6 +147,8 @@ var grpcMonitorRequestAttrTypes = map[string]attr.Type{
 	"bfbs_content":       types.StringType,
 	"method":             types.StringType,
 	"message":            types.StringType,
+	"messages":           grpcMessagesType{},
+	"stream_termination": types.ObjectType{AttrTypes: grpcMonitorStreamTerminationAttrTypes},
 	"metadata":           types.SetType{ElemType: types.ObjectType{AttrTypes: grpcMonitorMetadataAttrTypes}},
 	"assertions":         types.SetType{ElemType: types.ObjectType{AttrTypes: assertionAttrTypes}},
 }
@@ -155,7 +160,7 @@ func (r *GRPCMonitorResource) Metadata(ctx context.Context, req resource.Metadat
 func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Version:     sdkv2SchemaVersion + 1,
-		Description: "gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary method (BEHAVIOR mode).",
+		Description: "gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary or streaming method (BEHAVIOR mode).",
 		Attributes: withCommonCheckAttributes(map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -333,10 +338,35 @@ func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaReq
 						Optional:    true,
 						Computed:    true,
 						Default:     stringdefault.StaticString(""),
-						Description: "The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode. Must be at most `65536` characters. Must not be set in `HEALTH` mode.",
+						Description: "The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode. Must be at most `65536` characters. Must not be set in `HEALTH` mode. Can't be combined with `messages`.",
 						Validators: []validator.String{
 							utf16LengthBetween(0, 65536),
 							noNULCharacterValidator{},
+						},
+					},
+					"messages": schema.StringAttribute{
+						Optional:    true,
+						CustomType:  grpcMessagesType{},
+						Description: "The JSON-encoded array of request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method. Use `jsonencode([...])`. Must contain between `1` and `100` messages and be at most `64` KiB. Must not be set in `HEALTH` mode. Can't be combined with `message`.",
+					},
+					"stream_termination": schema.SingleNestedAttribute{
+						Optional:    true,
+						Description: "The limits that complete the observation of a server or bidirectional stream in `BEHAVIOR` mode. The first limit reached wins, and `timeout` remains a failure deadline. Requires `duration_seconds`, `max_messages` or both. Must not be set in `HEALTH` mode.",
+						Attributes: map[string]schema.Attribute{
+							"duration_seconds": schema.Float64Attribute{
+								Optional:    true,
+								Description: "The number of seconds after which observation completes. Must be greater than `0` and at most `180`. Must be below `timeout`.",
+								Validators: []validator.Float64{
+									float64validator.AtMost(180),
+								},
+							},
+							"max_messages": schema.Int64Attribute{
+								Optional:    true,
+								Description: "The number of received messages after which observation completes. It is an upper bound, not a minimum. Possible values are between `1` and `10000`.",
+								Validators: []validator.Int64{
+									int64validator.Between(1, 10000),
+								},
+							},
 						},
 					},
 					"metadata": schema.SetNestedAttribute{
@@ -485,6 +515,28 @@ func (r *GRPCMonitorResource) ValidateConfig(ctx context.Context, req resource.V
 		resp.Diagnostics.AddAttributeError(
 			path.Root("request"),
 			"Invalid gRPC Mode Configuration",
+			err.Error(),
+		)
+	}
+
+	timeout := int64(60)
+	switch {
+	case request.Timeout.IsUnknown():
+		timeout = 0
+	case !request.Timeout.IsNull():
+		timeout = request.Timeout.ValueInt64()
+	}
+	err = validateGRPCStreaming(grpcStreamingConfig{
+		mode:        configuredString(request.GRPCMode, "BEHAVIOR"),
+		timeout:     timeout,
+		message:     configuredState(request.Message),
+		messages:    request.Messages.StringValue,
+		termination: objectAs[GRPCMonitorStreamTerminationModel](ctx, request.StreamTermination, &resp.Diagnostics),
+	})
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("request"),
+			"Invalid gRPC Streaming Configuration",
 			err.Error(),
 		)
 	}
@@ -1005,6 +1057,8 @@ func grpcMonitorRequestFromModel(ctx context.Context, model GRPCMonitorRequestMo
 		BfbsContent:       model.BfbsContent.ValueString(),
 		Method:            model.Method.ValueString(),
 		Message:           model.Message.ValueString(),
+		Messages:          grpcMessagesFromValue(model.Messages),
+		StreamTermination: grpcStreamTerminationFromObject(ctx, model.StreamTermination, diags),
 		Metadata:          grpcMonitorMetadataFromSet(ctx, model.Metadata, diags),
 	}
 
@@ -1047,6 +1101,8 @@ func grpcMonitorRequestToObject(ctx context.Context, r checkly.GRPCRequest, diag
 		BfbsContent:       types.StringValue(r.GRPCConfig.BfbsContent),
 		Method:            types.StringValue(r.GRPCConfig.Method),
 		Message:           types.StringValue(r.GRPCConfig.Message),
+		Messages:          grpcMessagesToValue(r.GRPCConfig.Messages),
+		StreamTermination: grpcStreamTerminationToObject(ctx, r.GRPCConfig.StreamTermination, diags),
 		Metadata:          grpcMonitorMetadataToSet(ctx, r.GRPCConfig.Metadata, diags),
 		Assertions:        assertionsToSet(ctx, r.Assertions, diags),
 	})

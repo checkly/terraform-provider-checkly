@@ -3,12 +3,12 @@
 page_title: "checkly_grpc_monitor Resource - terraform-provider-checkly"
 subcategory: ""
 description: |-
-  gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary method (BEHAVIOR mode).
+  gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary or streaming method (BEHAVIOR mode).
 ---
 
 # checkly_grpc_monitor (Resource)
 
-gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary method (BEHAVIOR mode).
+gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary or streaming method (BEHAVIOR mode).
 
 ## Example Usage
 
@@ -164,15 +164,17 @@ Optional:
 - `assertions` (Attributes Set) A request can have multiple assertions. The allowed comparisons, properties, and target formats depend on the assertion source — see the [Assertion Reference](#assertion-reference) below. (see [below for nested schema](#nestedatt--request--assertions))
 - `bfbs_content` (String) A base64-encoded binary FlatBuffers schema (`.bfbs`). Must be at most `100` KiB once encoded. Required when `encoding = "FLATBUFFERS"` and forbidden otherwise. Generate it with `flatc -b --schema --bfbs-builtins schema.fbs` and load it with Terraform's `filebase64()` function.
 - `encoding` (String) The wire encoding used in `BEHAVIOR` mode. Possible values are `PROTOBUF` and `FLATBUFFERS`. Defaults to `PROTOBUF`.
-- `grpc_mode` (String) The gRPC monitoring mode. Possible values are `BEHAVIOR` (invokes a unary method, requires `method`) and `HEALTH` (queries the standard gRPC health-check service, allows `service`). Defaults to `BEHAVIOR`.
+- `grpc_mode` (String) The gRPC monitoring mode. Possible values are `BEHAVIOR` (invokes a unary or streaming method, requires `method`) and `HEALTH` (queries the standard gRPC health-check service, allows `service`). Defaults to `BEHAVIOR`.
 - `ip_family` (String) The IP family to use when executing the gRPC check. Possible values are `IPv4` and `IPv6`. Defaults to `IPv4`.
-- `message` (String) The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode. Must be at most `65536` characters. Must not be set in `HEALTH` mode.
+- `message` (String) The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode. Must be at most `65536` characters. Must not be set in `HEALTH` mode. Can't be combined with `messages`.
+- `messages` (String) The JSON-encoded array of request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method. Use `jsonencode([...])`. Must contain between `1` and `100` messages and be at most `64` KiB. Must not be set in `HEALTH` mode. Can't be combined with `message`.
 - `metadata` (Attributes Set) gRPC metadata (request headers) sent with the call. Must contain at most `50` elements. (see [below for nested schema](#nestedatt--request--metadata))
 - `method` (String) The fully-qualified gRPC method to invoke in `BEHAVIOR` mode (e.g. `package.Service/Method`). Required in `BEHAVIOR` mode; must not be set in `HEALTH` mode.
 - `proto_content` (String) The inline `.proto` file source used when `service_definition = "PROTO_FILE"` in `BEHAVIOR` mode, where it is required. Must be at most `102400` characters. Must not be set in `HEALTH` mode or when `encoding = "FLATBUFFERS"`.
 - `service` (String) The service name to query in `HEALTH` mode. An empty value queries overall server health. Must not be set in `BEHAVIOR` mode.
 - `service_definition` (String) How the service definition is resolved in `BEHAVIOR` mode. Possible values are `REFLECTION` (uses server reflection) and `PROTO_FILE` (uses the inline `proto_content`, which it requires). Defaults to `REFLECTION`. Must not be set when `encoding = "FLATBUFFERS"`, and must not be `PROTO_FILE` in `HEALTH` mode.
 - `skip_ssl` (Boolean) Whether to skip SSL certificate validation when `tls` is enabled. Defaults to `false`.
+- `stream_termination` (Attributes) The limits that complete the observation of a server or bidirectional stream in `BEHAVIOR` mode. The first limit reached wins, and `timeout` remains a failure deadline. Requires `duration_seconds`, `max_messages` or both. Must not be set in `HEALTH` mode. (see [below for nested schema](#nestedatt--request--stream_termination))
 - `timeout` (Number) The number of seconds to wait for the gRPC call to complete before timing out. Possible values are between `1` and `180`. Defaults to `60`.
 - `tls` (Boolean) Whether to use a TLS-encrypted connection to the gRPC server. Defaults to `true`.
 
@@ -200,6 +202,15 @@ Required:
 Optional:
 
 - `value` (String) The gRPC metadata (header) value. Must be at most `8192` characters. The value is not sensitive and shows in plan output. To keep a credential out of plan output, take it from a variable declared with `sensitive = true` or wrap it in `sensitive(...)`.
+
+
+<a id="nestedatt--request--stream_termination"></a>
+### Nested Schema for `request.stream_termination`
+
+Optional:
+
+- `duration_seconds` (Number) The number of seconds after which observation completes. Must be greater than `0` and at most `180`. Must be below `timeout`.
+- `max_messages` (Number) The number of received messages after which observation completes. It is an upper bound, not a minimum. Possible values are between `1` and `10000`.
 
 
 
@@ -295,6 +306,23 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 # You can find the ID in the check's URL in the Checkly dashboard.
 terraform import checkly_grpc_monitor.example 3ffee447-5c86-4c56-b95a-2e1b4d1a1234
 ```
+
+## Streaming RPCs
+
+Client and bidirectional streaming use an ordered `messages` sequence, encoded with `jsonencode`, instead of `message`. The schema defines RPC cardinality; the sequence is separate configuration. The check sends each message once, then closes its sending side. Up to 100 messages and 64 KiB of JSON are supported.
+
+```terraform
+# Inside request, for a bidirectional method:
+messages = jsonencode([{ name = "first" }, { name = "second" }])
+stream_termination = {
+  duration_seconds = 10
+  max_messages     = 5
+}
+```
+
+For server and bidirectional streams, either or both termination criteria are optional. The first reached completes observation; an earlier server close can also complete it. `max_messages` counts received responses and is an upper bound, not a minimum. The duration must be below the request timeout. Client streaming receives one response and does not accept observation limits. Unary and server-streaming methods use the single `message` field.
+
+Intentional duration/count completion passes by default and records gRPC `CANCELLED`, because Checkly has not observed the server's final status. An explicit `GRPC_STATUS_CODE = 0` assertion fails on intentional completion. Deadlines and receive-size limits fail the check. Client-streaming responses are one JSON value; server/bidirectional responses are arrays, supporting assertions such as `$[0].status`. Interactive conversations whose next request depends on a response require scripting.
 
 ## Assertion Reference
 

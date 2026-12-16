@@ -48,6 +48,23 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 {{codefile "shell" .ImportFile }}
 {{- end }}
 
+## Streaming RPCs
+
+Client and bidirectional streaming use an ordered `messages` sequence, encoded with `jsonencode`, instead of `message`. The schema defines RPC cardinality; the sequence is separate configuration. The check sends each message once, then closes its sending side. Up to 100 messages and 64 KiB of JSON are supported.
+
+```terraform
+# Inside request, for a bidirectional method:
+messages = jsonencode([{ name = "first" }, { name = "second" }])
+stream_termination = {
+  duration_seconds = 10
+  max_messages     = 5
+}
+```
+
+For server and bidirectional streams, either or both termination criteria are optional. The first reached completes observation; an earlier server close can also complete it. `max_messages` counts received responses and is an upper bound, not a minimum. The duration must be below the request timeout. Client streaming receives one response and does not accept observation limits. Unary and server-streaming methods use the single `message` field.
+
+Intentional duration/count completion passes by default and records gRPC `CANCELLED`, because Checkly has not observed the server's final status. An explicit `GRPC_STATUS_CODE = 0` assertion fails on intentional completion. Deadlines and receive-size limits fail the check. Client-streaming responses are one JSON value; server/bidirectional responses are arrays, supporting assertions such as `$[0].status`. Interactive conversations whose next request depends on a response require scripting.
+
 ## Assertion Reference
 
 Each element of `request.assertions` has the shape `{ source, property, comparison, target }`. Which comparisons are allowed, and what `target` must contain, depend on `source`. The `comparison` and `target` rules are checked at plan time; where `property` is marked as ignored, the API accepts any value but does not use it. The numeric targets of `RESPONSE_TIME`, `GRPC_STATUS_CODE` and `GRPC_HEALTHCHECK_STATUS` are required and must not have leading or trailing whitespace.
