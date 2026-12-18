@@ -871,3 +871,126 @@ func TestGRPCMonitorRequestWithDefaults(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+func grpcMonitorStreamingConfig(request string) string {
+	return fmt.Sprintf(`
+		resource "checkly_grpc_monitor" "test" {
+		  name      = "grpc-streaming"
+		  activated = false
+		  frequency = 5
+		  locations = ["us-east-1"]
+
+		  request = {
+			host   = "grpc.example.com"
+			port   = 443
+			method = "example.Chat/Exchange"
+			%s
+		  }
+		}
+	`, request)
+}
+
+// TestAccGRPCMonitorStreaming switches a monitor between a message sequence,
+// a single message and stream limits, and removes each of them. The update
+// endpoint keeps a stored message sequence that is omitted, and the test framework
+// fails a step whose plan is not empty after a refresh, so a removed setting
+// that Checkly kept fails the step.
+func TestAccGRPCMonitorStreaming(t *testing.T) {
+	const name = "checkly_grpc_monitor.test"
+	accTestCase(t, []resource.TestStep{
+		{
+			Config: grpcMonitorStreamingConfig(`
+				messages = jsonencode([
+				  { name = "first", count = 2.5, tags = ["a", "b"], nested = { z = 1, a = null } },
+				  { name = "second", big = 1e21 },
+				])
+				stream_termination = {
+				  duration_seconds = 5.5
+				  max_messages     = 5
+				}
+			`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.messages", `[{"count":2.5,"name":"first","nested":{"a":null,"z":1},"tags":["a","b"]},{"big":1000000000000000000000,"name":"second"}]`),
+				resource.TestCheckResourceAttr(name, "request.message", ""),
+				resource.TestCheckResourceAttr(name, "request.stream_termination.duration_seconds", "5.5"),
+				resource.TestCheckResourceAttr(name, "request.stream_termination.max_messages", "5"),
+			),
+		},
+		{
+			ResourceName:      name,
+			ImportState:       true,
+			ImportStateVerify: true,
+		},
+		{
+			// Replace the sequence with a single message and drop one limit.
+			Config: grpcMonitorStreamingConfig(`
+				message = jsonencode({ name = "single" })
+				stream_termination = {
+				  max_messages = 3
+				}
+			`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr(name, "request.messages"),
+				resource.TestCheckResourceAttr(name, "request.message", `{"name":"single"}`),
+				resource.TestCheckNoResourceAttr(name, "request.stream_termination.duration_seconds"),
+				resource.TestCheckResourceAttr(name, "request.stream_termination.max_messages", "3"),
+			),
+		},
+		{
+			// Remove the limits, then bring back a sequence without them.
+			Config: grpcMonitorStreamingConfig(`
+				messages = jsonencode([{ name = "again" }])
+			`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.messages", `[{"name":"again"}]`),
+				resource.TestCheckResourceAttr(name, "request.message", ""),
+				resource.TestCheckNoResourceAttr(name, "request.stream_termination"),
+			),
+		},
+		{
+			// Remove the sequence without setting message.
+			Config: grpcMonitorStreamingConfig(``),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr(name, "request.messages"),
+				resource.TestCheckNoResourceAttr(name, "request.stream_termination"),
+			),
+		},
+	})
+}
+
+func TestAccGRPCMonitorStreamingInvalidConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		request string
+		error   string
+	}{
+		{"message and messages", `
+			message  = jsonencode({ name = "single" })
+			messages = jsonencode([{ name = "first" }])
+		`, `use either message or messages, not both`},
+		{"empty sequence", `messages = jsonencode([])`, `messages must be a JSON array with 1 to 100 messages`},
+		{"object instead of array", `messages = jsonencode({ name = "first" })`, `messages must be a JSON array`},
+		{"inexact number", `messages = jsonencode([{ id = 1234567890123456789 }])`, `cannot store\s+exactly`},
+		{"empty limits", `stream_termination = {}`, `requires duration_seconds or max_messages`},
+		{"duration at timeout", `
+			timeout = 10
+			stream_termination = {
+			  duration_seconds = 10
+			}
+		`, `duration_seconds must be greater than 0 and below timeout`},
+		{"too many received messages", `
+			stream_termination = {
+			  max_messages = 10001
+			}
+		`, `(?s)max_messages\s+value\s+must\s+be\s+between\s+1\s+and\s+10000`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			accTestCase(t, []resource.TestStep{{
+				Config:      grpcMonitorStreamingConfig(test.request),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(test.error),
+			}})
+		})
+	}
+}
