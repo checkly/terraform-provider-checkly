@@ -173,8 +173,8 @@ Optional:
 
 Optional:
 
-- `client_certificate_id` (String) The ID of the stored client certificate to present. Required when `mode = "explicit"`.
-- `mode` (String) The mutual-TLS client-certificate mode. Possible values are `account_default` (inherits the account setting, no certificate sent), `auto` (lets Checkly select a stored certificate) and `explicit` (uses the certificate referenced by `client_certificate_id`). Defaults to `account_default`.
+- `client_certificate_id` (String) The ID of the stored client certificate to present. Required when `mode = "explicit"`. Must not be set when `mode = "none"`.
+- `mode` (String) The mutual-TLS client-certificate mode. Possible values are `account_default` (same as `auto`), `auto` (presents the certificate referenced by `client_certificate_id` if set, otherwise the account's stored certificate whose host matches `hostname`, and none if no host matches), `explicit` (presents the certificate referenced by `client_certificate_id`) and `none` (presents no certificate). Defaults to `account_default`.
 
 
 <a id="nestedatt--request--security_baseline"></a>

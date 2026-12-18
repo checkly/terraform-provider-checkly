@@ -108,24 +108,29 @@ jobs:
         # IP's GitHub API rate limit with other jobs.
         token: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Mirror the SDK v2 provider release
-      # The upgrade tests install the last SDK v2 release of the provider in
-      # every subtest, and a single failed request to GitHub or the registry
-      # fails that subtest. Downloading it once, with retries, into a local
-      # mirror that Terraform must install it from keeps the tests off the
-      # network for it.
+    - name: Mirror the provider releases used by the upgrade tests
+      # The upgrade tests install the last SDK v2 release and the last
+      # release that sends no client certificate mode for account_default
+      # in every subtest, and a single failed request to GitHub or the
+      # registry fails that subtest. Downloading them once,
+      # with retries, into a local mirror that Terraform must install them
+      # from keeps the tests off the network for them.
       run: |
         set -euo pipefail
-        version=$(sed -n 's/^const sdkv2ProviderVersion = "\(.*\)"$/\1/p' internal/provider/upgrade_sdkv2_test.go)
-        test -n "$version"
+        sdkv2=$(sed -n 's/^const sdkv2ProviderVersion = "\(.*\)"$/\1/p' internal/provider/upgrade_sdkv2_test.go)
+        nostored=$(sed -n 's/^const noStoredSSLClientCertificateModeProviderVersion = "\(.*\)"$/\1/p' internal/provider/upgrade_release_test.go)
+        test -n "$sdkv2"
+        test -n "$nostored"
         mirror="$RUNNER_TEMP/terraform-provider-mirror"
         dir="$mirror/registry.terraform.io/checkly/checkly"
-        zip="terraform-provider-checkly_${version}_linux_amd64.zip"
-        base="https://github.com/checkly/terraform-provider-checkly/releases/download/v${version}"
         mkdir -p "$dir"
-        curl -fsSL --retry 10 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/SHA256SUMS" "$base/terraform-provider-checkly_${version}_SHA256SUMS"
-        curl -fsSL --retry 10 --retry-all-errors --retry-delay 10 -o "$dir/$zip" "$base/$zip"
-        (cd "$dir" && grep " $zip\$" "$RUNNER_TEMP/SHA256SUMS" | sha256sum -c -)
+        for version in "$sdkv2" "$nostored"; do
+          zip="terraform-provider-checkly_${version}_linux_amd64.zip"
+          base="https://github.com/checkly/terraform-provider-checkly/releases/download/v${version}"
+          curl -fsSL --retry 10 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/SHA256SUMS" "$base/terraform-provider-checkly_${version}_SHA256SUMS"
+          curl -fsSL --retry 10 --retry-all-errors --retry-delay 10 -o "$dir/$zip" "$base/$zip"
+          (cd "$dir" && grep " $zip\$" "$RUNNER_TEMP/SHA256SUMS" | sha256sum -c -)
+        done
         cat > "$RUNNER_TEMP/terraform.tfrc" <<EOF
         provider_installation {
           filesystem_mirror {

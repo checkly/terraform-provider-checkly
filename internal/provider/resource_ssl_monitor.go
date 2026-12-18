@@ -19,7 +19,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/checkly/checkly-go-sdk/v2"
 )
@@ -36,9 +35,10 @@ var sslMonitorTLSVersionValues = allowedValues[string]{
 }
 
 var sslMonitorClientCertificateModeValues = allowedValues[string]{
-	{Value: "account_default", Description: "inherits the account setting, no certificate sent"},
-	{Value: "auto", Description: "lets Checkly select a stored certificate"},
-	{Value: "explicit", Description: "uses the certificate referenced by `client_certificate_id`"},
+	{Value: "account_default", Description: "same as `auto`"},
+	{Value: "auto", Description: "presents the certificate referenced by `client_certificate_id` if set, otherwise the account's stored certificate whose host matches `hostname`, and none if no host matches"},
+	{Value: "explicit", Description: "presents the certificate referenced by `client_certificate_id`"},
+	{Value: "none", Description: "presents no certificate"},
 }
 
 var sslMonitorAssertionSourceValues = allowedValues[string]{
@@ -421,10 +421,8 @@ func (r *SSLMonitorResource) Schema(ctx context.Context, req resource.SchemaRequ
 							int64validator.Between(1, 365),
 						},
 					},
-					// The server always reports a client certificate mode,
-					// so the attribute is computed. Its default is the
-					// inherit mode, which makes removing the attribute
-					// reset the monitor to the account default.
+					// The object default makes removing the attribute plan a
+					// reset to the default mode; Default requires Computed.
 					"client_certificate": schema.SingleNestedAttribute{
 						Optional:    true,
 						Computed:    true,
@@ -448,7 +446,7 @@ func (r *SSLMonitorResource) Schema(ctx context.Context, req resource.SchemaRequ
 							},
 							"client_certificate_id": schema.StringAttribute{
 								Optional:    true,
-								Description: "The ID of the stored client certificate to present. Required when `mode = \"explicit\"`.",
+								Description: "The ID of the stored client certificate to present. Required when `mode = \"explicit\"`. Must not be set when `mode = \"none\"`.",
 							},
 						},
 					},
@@ -550,11 +548,12 @@ func (r *SSLMonitorResource) ConfigValidators(ctx context.Context) []resource.Co
 var _ validator.Object = sslMonitorClientCertificateValidator{}
 
 // sslMonitorClientCertificateValidator requires client_certificate_id when
-// the mode is "explicit", as the API does.
+// the mode is "explicit" and rejects it when the mode is "none", as the API
+// does.
 type sslMonitorClientCertificateValidator struct{}
 
 func (v sslMonitorClientCertificateValidator) Description(ctx context.Context) string {
-	return `client_certificate_id is required when mode is "explicit"`
+	return `client_certificate_id is required when mode is "explicit" and must not be set when mode is "none"`
 }
 
 func (v sslMonitorClientCertificateValidator) MarkdownDescription(ctx context.Context) string {
@@ -569,11 +568,22 @@ func (v sslMonitorClientCertificateValidator) ValidateObject(ctx context.Context
 	attrs := req.ConfigValue.Attributes()
 	mode, _ := attrs["mode"].(types.String)
 	id, _ := attrs["client_certificate_id"].(types.String)
-	if mode.ValueString() == "explicit" && !id.IsUnknown() && id.ValueString() == "" {
+	if mode.IsUnknown() || id.IsUnknown() {
+		return
+	}
+	m := checkly.SSLClientCertificateMode(mode.ValueString())
+	switch {
+	case m == checkly.SSLClientCertificateModeExplicit && id.ValueString() == "":
 		resp.Diagnostics.AddAttributeError(
 			req.Path.AtName("client_certificate_id"),
 			"Missing Client Certificate ID",
 			`request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`,
+		)
+	case m == checkly.SSLClientCertificateModeNone && id.ValueString() != "":
+		resp.Diagnostics.AddAttributeError(
+			req.Path.AtName("client_certificate_id"),
+			"Unexpected Client Certificate ID",
+			`request.client_certificate.client_certificate_id must not be set when request.client_certificate.mode is "none".`,
 		)
 	}
 }
@@ -841,11 +851,11 @@ func sslMonitorRequestFromObject(ctx context.Context, obj types.Object, diags *d
 		Assertions: assertionsFromSet(ctx, model.Assertions, diags),
 	}
 
-	// client_certificate.mode maps to sslConfig.clientCertificateMode
-	// (auto|explicit); "account_default" is the inherit case and is sent as
-	// an empty (omitted) mode. The certificate ID maps to the top-level
-	// sslClientCertificateId foreign key and is required when the mode is
-	// "explicit".
+	// An omitted mode is stored as no mode, which the API keeps only as a
+	// legacy alias for "auto". "account_default" is sent as "auto" so that
+	// every write stores a concrete mode and the monitor's behaviour does
+	// not depend on that alias.
+	request.SSLConfig.ClientCertificateMode = checkly.SSLClientCertificateModeAuto
 	if cert := objectAs[SSLMonitorClientCertificateModel](ctx, model.ClientCertificate, diags); cert != nil {
 		if mode := cert.Mode.ValueString(); mode != "" && mode != "account_default" {
 			request.SSLConfig.ClientCertificateMode = checkly.SSLClientCertificateMode(mode)
@@ -862,8 +872,9 @@ func sslMonitorRequestFromObject(ctx context.Context, obj types.Object, diags *d
 // sslMonitorRequestToObject converts the API representation of an SSL
 // request to the request attribute value. prior is the request value held
 // before the conversion (the plan on create/update, the state on read); it
-// preserves a configured empty client certificate ID and keeps an
-// unconfigured assertion set null.
+// preserves a configured empty client certificate ID, keeps a client
+// certificate mode of "auto" read back as "auto" rather than
+// "account_default", and keeps an unconfigured assertion set null.
 func sslMonitorRequestToObject(ctx context.Context, r checkly.SSLRequest, prior types.Object, diags *diag.Diagnostics) types.Object {
 	priorRequest := sslMonitorPriorRequest(ctx, prior, diags)
 
@@ -908,29 +919,36 @@ func sslMonitorPriorRequest(ctx context.Context, prior types.Object, diags *diag
 
 // sslMonitorClientCertificateToObject converts the API representation of the
 // client certificate configuration to the request.client_certificate value.
-// The value is always set so that a configuration spelling out the inherit
-// mode re-plans clean; an empty API mode maps back to "account_default".
+// No mode and "auto" mean the same to the API, so either keeps a prior
+// "account_default" or "auto" and is otherwise read as "account_default",
+// the default.
 func sslMonitorClientCertificateToObject(ctx context.Context, r checkly.SSLRequest, prior types.Object, diags *diag.Diagnostics) types.Object {
-	mode := r.SSLConfig.ClientCertificateMode
-	if mode == "" {
+	var priorDiags diag.Diagnostics
+	priorCert := objectAs[SSLMonitorClientCertificateModel](ctx, prior, &priorDiags)
+	diags.Append(priorDiags...)
+	if priorCert == nil {
+		priorCert = &SSLMonitorClientCertificateModel{}
+	}
+
+	mode := string(r.SSLConfig.ClientCertificateMode)
+	if mode == "" || mode == string(checkly.SSLClientCertificateModeAuto) {
 		mode = "account_default"
+		if priorCert.Mode.ValueString() == "auto" {
+			mode = "auto"
+		}
 	}
 
 	certID := types.StringNull()
 	if r.SSLClientCertificateID != nil {
 		certID = types.StringValue(*r.SSLClientCertificateID)
-	} else if !prior.IsNull() && !prior.IsUnknown() {
+	} else if !priorCert.ClientCertificateID.IsUnknown() && !priorCert.ClientCertificateID.IsNull() && priorCert.ClientCertificateID.ValueString() == "" {
 		// A configured empty ID converts to the same API representation as
 		// no ID at all, so it is preserved.
-		var priorCert SSLMonitorClientCertificateModel
-		diags.Append(prior.As(ctx, &priorCert, basetypes.ObjectAsOptions{})...)
-		if !priorCert.ClientCertificateID.IsUnknown() && !priorCert.ClientCertificateID.IsNull() && priorCert.ClientCertificateID.ValueString() == "" {
-			certID = types.StringValue("")
-		}
+		certID = types.StringValue("")
 	}
 
 	obj, d := types.ObjectValue(sslMonitorClientCertificateAttrTypes, map[string]attr.Value{
-		"mode":                  types.StringValue(string(mode)),
+		"mode":                  types.StringValue(mode),
 		"client_certificate_id": certID,
 	})
 	diags.Append(d...)

@@ -2,11 +2,16 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
@@ -31,6 +36,193 @@ func sslMonitorTestRemoteBaseline() *checkly.SecurityBaseline {
 		RecommendedKeySizeBits:  &checkly.SSLBaselineKeySizeRule{Value: 8192, Severity: checkly.SSLBaselineSeverityFail},
 		OCSPMustStapleRespected: &checkly.SSLBaselineSeverityRule{Severity: checkly.SSLBaselineSeverityFail},
 		SCTPresent:              &checkly.SSLBaselineSeverityRule{Severity: checkly.SSLBaselineSeverityDegrade},
+	}
+}
+
+// sslMonitorTestClientCertificate returns a request.client_certificate value.
+func sslMonitorTestClientCertificate(mode string, id types.String) types.Object {
+	return types.ObjectValueMust(sslMonitorClientCertificateAttrTypes, map[string]attr.Value{
+		"mode":                  types.StringValue(mode),
+		"client_certificate_id": id,
+	})
+}
+
+// TestSSLMonitorClientCertificateFromObject asserts that every mode is sent,
+// with "account_default" and a null client_certificate sent as "auto".
+func TestSSLMonitorClientCertificateFromObject(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	certID := "cert-id"
+
+	for name, tc := range map[string]struct {
+		cert     types.Object
+		wantMode checkly.SSLClientCertificateMode
+		wantID   *string
+	}{
+		"null":                    {cert: types.ObjectNull(sslMonitorClientCertificateAttrTypes), wantMode: "auto"},
+		"account_default":         {cert: sslMonitorTestClientCertificate("account_default", types.StringNull()), wantMode: "auto"},
+		"account_default with id": {cert: sslMonitorTestClientCertificate("account_default", types.StringValue(certID)), wantMode: "auto", wantID: &certID},
+		"auto":                    {cert: sslMonitorTestClientCertificate("auto", types.StringNull()), wantMode: "auto"},
+		"auto with id":            {cert: sslMonitorTestClientCertificate("auto", types.StringValue(certID)), wantMode: "auto", wantID: &certID},
+		"explicit":                {cert: sslMonitorTestClientCertificate("explicit", types.StringValue(certID)), wantMode: "explicit", wantID: &certID},
+		"none":                    {cert: sslMonitorTestClientCertificate("none", types.StringNull()), wantMode: "none"},
+		"none with empty id":      {cert: sslMonitorTestClientCertificate("none", types.StringValue("")), wantMode: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var diags diag.Diagnostics
+			model := sslMonitorPriorRequest(ctx, sslMonitorRequestToObject(ctx, checkly.SSLRequest{SSLConfig: checkly.SSLConfig{Hostname: "example.com"}}, types.ObjectNull(sslMonitorRequestAttrTypes), &diags), &diags)
+			model.ClientCertificate = tc.cert
+			obj, d := types.ObjectValueFrom(ctx, sslMonitorRequestAttrTypes, model)
+			diags.Append(d...)
+
+			got := sslMonitorRequestFromObject(ctx, obj, &diags)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			if got.SSLConfig.ClientCertificateMode != tc.wantMode {
+				t.Errorf("mode = %q, want %q", got.SSLConfig.ClientCertificateMode, tc.wantMode)
+			}
+			if diff := cmp.Diff(tc.wantID, got.SSLClientCertificateID); diff != "" {
+				t.Errorf("unexpected certificate ID (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestSSLMonitorClientCertificateToObject asserts that no mode and "auto"
+// from the API keep a prior "auto" or "account_default" and are otherwise
+// read as "account_default", and that other modes are read as returned.
+func TestSSLMonitorClientCertificateToObject(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	noPrior := types.ObjectNull(sslMonitorClientCertificateAttrTypes)
+	prior := func(mode string) types.Object { return sslMonitorTestClientCertificate(mode, types.StringNull()) }
+
+	for name, tc := range map[string]struct {
+		remote checkly.SSLClientCertificateMode
+		prior  types.Object
+		want   string
+	}{
+		"no mode without prior":              {remote: "", prior: noPrior, want: "account_default"},
+		"auto without prior":                 {remote: "auto", prior: noPrior, want: "account_default"},
+		"no mode with prior auto":            {remote: "", prior: prior("auto"), want: "auto"},
+		"auto with prior auto":               {remote: "auto", prior: prior("auto"), want: "auto"},
+		"no mode with prior account_default": {remote: "", prior: prior("account_default"), want: "account_default"},
+		"auto with prior account_default":    {remote: "auto", prior: prior("account_default"), want: "account_default"},
+		"auto with prior none":               {remote: "auto", prior: prior("none"), want: "account_default"},
+		"none with prior account_default":    {remote: "none", prior: prior("account_default"), want: "none"},
+		"explicit with prior auto":           {remote: "explicit", prior: prior("auto"), want: "explicit"},
+		"no mode with prior explicit":        {remote: "", prior: prior("explicit"), want: "account_default"},
+		"none without prior":                 {remote: "none", prior: noPrior, want: "none"},
+		"explicit with unknown prior":        {remote: "explicit", prior: types.ObjectUnknown(sslMonitorClientCertificateAttrTypes), want: "explicit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var diags diag.Diagnostics
+			got := sslMonitorClientCertificateToObject(ctx, checkly.SSLRequest{SSLConfig: checkly.SSLConfig{ClientCertificateMode: tc.remote}}, tc.prior, &diags)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			want := sslMonitorTestClientCertificate(tc.want, types.StringNull())
+			if !got.Equal(want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestSSLMonitorClientCertificateToObjectID asserts that the API's
+// certificate ID is read as returned, and that without one a prior empty ID
+// is kept and any other prior ID is dropped.
+func TestSSLMonitorClientCertificateToObjectID(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	remoteID := "remote-id"
+
+	for name, tc := range map[string]struct {
+		remote *string
+		prior  types.String
+		want   types.String
+	}{
+		"remote id":          {remote: &remoteID, prior: types.StringValue("prior-id"), want: types.StringValue(remoteID)},
+		"prior empty id":     {prior: types.StringValue(""), want: types.StringValue("")},
+		"prior id dropped":   {prior: types.StringValue("prior-id"), want: types.StringNull()},
+		"prior unknown id":   {prior: types.StringUnknown(), want: types.StringNull()},
+		"no remote no prior": {prior: types.StringNull(), want: types.StringNull()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var diags diag.Diagnostics
+			r := checkly.SSLRequest{SSLConfig: checkly.SSLConfig{ClientCertificateMode: "explicit"}, SSLClientCertificateID: tc.remote}
+			got := sslMonitorClientCertificateToObject(ctx, r, sslMonitorTestClientCertificate("explicit", tc.prior), &diags)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			want := sslMonitorTestClientCertificate("explicit", tc.want)
+			if !got.Equal(want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestSSLMonitorClientCertificateValidator asserts that "explicit" requires a
+// certificate ID, that "none" rejects one, and that an unknown ID passes.
+func TestSSLMonitorClientCertificateValidator(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		value       types.Object
+		wantError   string
+		wantSummary string
+	}{
+		"null":                 {value: types.ObjectNull(sslMonitorClientCertificateAttrTypes)},
+		"auto with id":         {value: sslMonitorTestClientCertificate("auto", types.StringValue("id"))},
+		"explicit with id":     {value: sslMonitorTestClientCertificate("explicit", types.StringValue("id"))},
+		"explicit unknown id":  {value: sslMonitorTestClientCertificate("explicit", types.StringUnknown())},
+		"explicit without id":  {value: sslMonitorTestClientCertificate("explicit", types.StringNull()), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`, wantSummary: "Missing Client Certificate ID"},
+		"explicit empty id":    {value: sslMonitorTestClientCertificate("explicit", types.StringValue("")), wantError: `request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`, wantSummary: "Missing Client Certificate ID"},
+		"none without id":      {value: sslMonitorTestClientCertificate("none", types.StringNull())},
+		"none empty id":        {value: sslMonitorTestClientCertificate("none", types.StringValue(""))},
+		"none unknown id":      {value: sslMonitorTestClientCertificate("none", types.StringUnknown())},
+		"unknown mode with id": {value: types.ObjectValueMust(sslMonitorClientCertificateAttrTypes, map[string]attr.Value{"mode": types.StringUnknown(), "client_certificate_id": types.StringValue("id")})},
+		"none with id":         {value: sslMonitorTestClientCertificate("none", types.StringValue("id")), wantError: `request.client_certificate.client_certificate_id must not be set when request.client_certificate.mode is "none".`, wantSummary: "Unexpected Client Certificate ID"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			req := validator.ObjectRequest{
+				Path:        path.Root("request").AtName("client_certificate"),
+				ConfigValue: tc.value,
+			}
+			resp := &validator.ObjectResponse{}
+			sslMonitorClientCertificateValidator{}.ValidateObject(context.Background(), req, resp)
+
+			if tc.wantError == "" {
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("unexpected error: %v", resp.Diagnostics)
+				}
+				return
+			}
+			if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Detail() != tc.wantError {
+				t.Fatalf("expected error %q, got %v", tc.wantError, resp.Diagnostics)
+			}
+			got := resp.Diagnostics.Errors()[0]
+			if got.Summary() != tc.wantSummary {
+				t.Errorf("summary = %q, want %q", got.Summary(), tc.wantSummary)
+			}
+			withPath, ok := got.(diag.DiagnosticWithPath)
+			if wantPath := path.Root("request").AtName("client_certificate").AtName("client_certificate_id"); !ok || !withPath.Path().Equal(wantPath) {
+				t.Errorf("error is not on %s: %v", wantPath, got)
+			}
+		})
 	}
 }
 
@@ -317,6 +509,93 @@ func TestAccSSLMonitorMinimalCleanReplan(t *testing.T) {
 			ResourceName:    "checkly_ssl_monitor.test",
 			ImportState:     true,
 			ImportStateKind: resource.ImportBlockWithID,
+		},
+	})
+}
+
+// TestAccSSLMonitorClientCertificateMode exercises the client certificate
+// modes: "none" applies and re-plans clean; "auto" is then applied in place; removing
+// client_certificate plans "account_default", which the API stores as "auto";
+// an import with a config that omits client_certificate plans no changes;
+// and switching from "explicit" to "none" clears the certificate ID.
+func TestAccSSLMonitorClientCertificateMode(t *testing.T) {
+	const name = "checkly_ssl_monitor.test"
+
+	accTestCase(t, []resource.TestStep{
+		{
+			Config: sslMonitorClientCertificateModeConfig("none"),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "none"),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateMode("none")),
+			),
+		},
+		{
+			Config:   sslMonitorClientCertificateModeConfig("none"),
+			PlanOnly: true,
+		},
+		{
+			Config: sslMonitorClientCertificateModeConfig("auto"),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "auto"),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateModeAuto),
+			),
+		},
+		{
+			Config:   sslMonitorClientCertificateModeConfig("auto"),
+			PlanOnly: true,
+		},
+		{
+			// From none, so that the next step stores auto only if the
+			// provider sends it: an omitted mode is stored as no mode.
+			Config: sslMonitorClientCertificateModeConfig("none"),
+			Check:  sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateMode("none")),
+		},
+		{
+			Config: sslMonitor_minimal,
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "account_default"),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateModeAuto),
+			),
+		},
+		{
+			Config:   sslMonitor_minimal,
+			PlanOnly: true,
+		},
+		{
+			ResourceName:    name,
+			ImportState:     true,
+			ImportStateKind: resource.ImportBlockWithID,
+		},
+		{
+			Config: sslMonitorClientCertificateExplicitConfig + sslMonitorTestCertificate,
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "explicit"),
+				resource.TestCheckResourceAttrPair(name, "request.client_certificate.client_certificate_id", "checkly_client_certificate.test", "id"),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateModeExplicit),
+			),
+		},
+		{
+			// Switching from a pinned certificate to none clears the
+			// certificate ID.
+			Config: sslMonitorClientCertificateModeConfig("none") + sslMonitorTestCertificate,
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(name, "request.client_certificate.mode", "none"),
+				resource.TestCheckNoResourceAttr(name, "request.client_certificate.client_certificate_id"),
+				sslMonitorCheckAPIClientCertificateMode(name, checkly.SSLClientCertificateMode("none")),
+			),
+		},
+	})
+}
+
+// TestAccSSLMonitorClientCertificateNoneWithID asserts that "none" with a
+// certificate ID fails the plan. It is a test of its own because the
+// post-test destroy runs with the last step's configuration.
+func TestAccSSLMonitorClientCertificateNoneWithID(t *testing.T) {
+	accTestCase(t, []resource.TestStep{
+		{
+			Config:      sslMonitorClientCertificateNoneWithID,
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`Unexpected Client Certificate ID`),
 		},
 	})
 }
@@ -672,3 +951,57 @@ const sslMonitor_disabledSecurityBaseline = `
 	  }
 	}
 `
+
+func sslMonitorClientCertificateModeConfig(mode string) string {
+	return sslMonitorClientCertificateConfig("test", fmt.Sprintf("mode = %q", mode))
+}
+
+var sslMonitorClientCertificateNoneWithID = sslMonitorClientCertificateConfig("none_with_id", `
+		  mode                  = "none"
+		  client_certificate_id = "00000000-0000-0000-0000-000000000000"`)
+
+var sslMonitorClientCertificateExplicitConfig = sslMonitorClientCertificateConfig("test", `
+		  mode                  = "explicit"
+		  client_certificate_id = checkly_client_certificate.test.id`)
+
+// sslMonitorClientCertificateConfig is an SSL monitor at
+// checkly_ssl_monitor.<label> with body as its client_certificate.
+func sslMonitorClientCertificateConfig(label, body string) string {
+	return fmt.Sprintf(`
+	resource "checkly_ssl_monitor" %q {
+	  name      = "ssl-client-certificate-%s"
+	  activated = true
+	  frequency = 60
+	  locations = ["us-east-1"]
+	  request = {
+		hostname = "api.checklyhq.com"
+		client_certificate = {
+		  %s
+		}
+	  }
+	}
+`, label, label, body)
+}
+
+// sslMonitorTestCertificate is the upgrade tests' client certificate under a
+// path of its own.
+var sslMonitorTestCertificate = strings.ReplaceAll(upgradeCertificate, "{{id}}", upgradeRunID+"-ssl-client-certificate-mode")
+
+// sslMonitorCheckAPIClientCertificateMode checks the client certificate mode
+// that the API stores for the SSL monitor at address.
+func sslMonitorCheckAPIClientCertificateMode(address string, want checkly.SSLClientCertificateMode) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[address]
+		if !ok {
+			return fmt.Errorf("%s not found in state", address)
+		}
+		monitor, err := testAccClient().GetSSLMonitor(context.Background(), rs.Primary.ID)
+		if err != nil {
+			return err
+		}
+		if got := monitor.Request.SSLConfig.ClientCertificateMode; got != want {
+			return fmt.Errorf("API mode = %q, want %q", got, want)
+		}
+		return nil
+	}
+}
