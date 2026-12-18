@@ -1,17 +1,19 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -20,6 +22,11 @@ import (
 )
 
 const (
+	// The schema defaults of degraded_response_time and max_response_time,
+	// in milliseconds.
+	defaultDegradedResponseTime = 10000
+	defaultMaxResponseTime      = 20000
+
 	maxGRPCMessages       = 100
 	maxGRPCMessagesLength = 64 * 1024
 )
@@ -100,67 +107,117 @@ func (v grpcMessagesValue) StringSemanticEquals(ctx context.Context, newValuable
 }
 
 func grpcMessagesEqual(previous, next string) bool {
-	decode := func(text string) (any, error) {
-		if !json.Valid([]byte(text)) {
-			return nil, errors.New("invalid JSON")
-		}
-		decoder := json.NewDecoder(strings.NewReader(text))
-		decoder.UseNumber()
-		var value any
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		return normalizeGRPCNumbers(value), nil
-	}
-	oldValue, err := decode(previous)
+	oldValue, err := decodeGRPCMessages(previous)
 	if err != nil {
 		return false
 	}
-	newValue, err := decode(next)
-	return err == nil && reflect.DeepEqual(oldValue, newValue)
-}
-
-func normalizeGRPCNumbers(value any) any {
-	switch v := value.(type) {
-	case json.Number:
-		if number, ok := new(big.Rat).SetString(string(v)); ok {
+	newValue, err := decodeGRPCMessages(next)
+	if err != nil {
+		return false
+	}
+	toRat := func(n json.Number) any {
+		if number, ok := new(big.Rat).SetString(string(n)); ok {
 			return number
 		}
+		return n
+	}
+	return reflect.DeepEqual(mapGRPCNumbers(oldValue, toRat), mapGRPCNumbers(newValue, toRat))
+}
+
+// decodeGRPCMessages decodes JSON text, keeping each number as written.
+func decodeGRPCMessages(text string) (any, error) {
+	if !json.Valid([]byte(text)) {
+		return nil, errors.New("invalid JSON")
+	}
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	var value any
+	err := decoder.Decode(&value)
+	return value, err
+}
+
+// mapGRPCNumbers replaces every number in a decoded JSON value with the
+// result of f.
+func mapGRPCNumbers(value any, f func(json.Number) any) any {
+	switch v := value.(type) {
+	case json.Number:
+		return f(v)
 	case []any:
 		for i := range v {
-			v[i] = normalizeGRPCNumbers(v[i])
+			v[i] = mapGRPCNumbers(v[i], f)
 		}
 	case map[string]any:
 		for key, item := range v {
-			v[key] = normalizeGRPCNumbers(item)
+			v[key] = mapGRPCNumbers(item, f)
 		}
 	}
 	return value
 }
 
+// inexactGRPCNumber returns the first number in a decoded JSON value that a
+// 64-bit floating point value cannot hold, such as an integer above 2^53.
+// Checkly stores the messages as JavaScript numbers, so it would store such
+// a number rounded.
+func inexactGRPCNumber(value any) string {
+	inexact := ""
+	mapGRPCNumbers(value, func(n json.Number) any {
+		if inexact != "" {
+			return n
+		}
+		exact, ok := new(big.Rat).SetString(string(n))
+		f, err := strconv.ParseFloat(string(n), 64)
+		if !ok || err != nil {
+			inexact = string(n)
+			return n
+		}
+		stored, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
+		if stored.Cmp(exact) != 0 {
+			inexact = string(n)
+		}
+		return n
+	})
+	return inexact
+}
+
 // grpcMessagesFromValue converts request.messages to its API representation.
-// ValidateConfig has checked that a known value is a JSON array.
-func grpcMessagesFromValue(v grpcMessagesValue) []json.RawMessage {
-	if v.IsNull() || v.IsUnknown() || v.ValueString() == "" {
+// ValidateConfig checks a value known at plan time; one that becomes known
+// only at apply is checked here, as the API would store a rounded number and
+// sending an empty sequence as null would remove the stored messages.
+func grpcMessagesFromValue(v grpcMessagesValue, diags *diag.Diagnostics) []json.RawMessage {
+	if v.IsNull() || v.IsUnknown() {
 		return nil
 	}
 	var messages []json.RawMessage
-	_ = json.Unmarshal([]byte(v.ValueString()), &messages)
+	err := validateGRPCMessages(v.ValueString())
+	if err == nil {
+		err = json.Unmarshal([]byte(v.ValueString()), &messages)
+	}
+	if err != nil {
+		diags.AddAttributeError(path.Root("request").AtName("messages"), "Invalid gRPC Streaming Configuration", err.Error())
+		return nil
+	}
 	return messages
 }
 
 // grpcMessagesToValue converts the API representation of the request
-// messages to request.messages, with object keys sorted as jsonencode sorts
-// them, so that an imported sequence matches its configuration.
+// messages to request.messages as jsonencode writes it: object keys sorted
+// and numbers in decimal notation without an exponent, so that an imported
+// sequence matches its configuration.
 func grpcMessagesToValue(messages []json.RawMessage) grpcMessagesValue {
 	if messages == nil {
 		return grpcMessagesValue{StringValue: types.StringNull()}
 	}
 	body, _ := json.Marshal(messages)
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	var value any
-	if decoder.Decode(&value) == nil {
+	if value, err := decodeGRPCMessages(string(body)); err == nil {
+		value = mapGRPCNumbers(value, func(n json.Number) any {
+			// cty, which jsonencode uses, parses numbers like this and
+			// writes them with Text('f', -1).
+			f, _, err := big.ParseFloat(string(n), 10, 512, big.ToNearestEven)
+			if err != nil {
+				return n
+			}
+			return json.Number(f.Text('f', -1))
+		})
 		body, _ = json.Marshal(value)
 	}
 	return grpcMessagesValue{StringValue: types.StringValue(string(body))}
@@ -215,11 +272,8 @@ func validateGRPCStreaming(c grpcStreamingConfig) error {
 		return errors.New("messages and stream_termination cannot be used when grpc_mode is HEALTH")
 	}
 	if messages {
-		text := c.messages.ValueString()
-		var sequence []json.RawMessage
-		var compact bytes.Buffer
-		if json.Unmarshal([]byte(text), &sequence) != nil || len(sequence) == 0 || len(sequence) > maxGRPCMessages || json.Compact(&compact, []byte(text)) != nil || compact.Len() > maxGRPCMessagesLength {
-			return fmt.Errorf("messages must be a JSON array with 1 to %d messages and at most 64 KiB", maxGRPCMessages)
+		if err := validateGRPCMessages(c.messages.ValueString()); err != nil {
+			return err
 		}
 		if c.message == valueSet {
 			return errors.New("use either message or messages, not both")
@@ -239,4 +293,104 @@ func validateGRPCStreaming(c grpcStreamingConfig) error {
 		return errors.New("duration_seconds must be greater than 0 and below timeout")
 	}
 	return nil
+}
+
+// validateGRPCMessages checks request.messages against the API's limits, and
+// rejects a number that Checkly would store rounded.
+func validateGRPCMessages(text string) error {
+	value, err := decodeGRPCMessages(text)
+	items, ok := value.([]any)
+	if err != nil || !ok || len(items) == 0 || len(items) > maxGRPCMessages || grpcMessagesSize(value) > maxGRPCMessagesLength {
+		return fmt.Errorf("messages must be a JSON array with 1 to %d messages and at most 64 KiB", maxGRPCMessages)
+	}
+	if number := inexactGRPCNumber(value); number != "" {
+		return fmt.Errorf("messages holds the number %s, which Checkly cannot store exactly, as it keeps numbers as 64-bit floating point values. Write it as a string, which JSON for protobuf accepts for 64-bit integer fields", number)
+	}
+	return nil
+}
+
+// grpcMessagesSize returns the size of a decoded request.messages value as
+// the API measures it: the UTF-8 bytes of JavaScript's JSON.stringify, which
+// writes <, >, &, U+2028 and U+2029 unescaped and numbers in JavaScript's
+// format.
+func grpcMessagesSize(value any) int {
+	switch v := value.(type) {
+	case string:
+		encoded, _ := json.Marshal(v)
+		size := len(encoded)
+		for _, r := range v {
+			switch r {
+			case '<', '>', '&':
+				size -= 5 // `\u003c` and the like, against one byte
+			case '\u2028', '\u2029':
+				size -= 3 // six bytes, against three
+			}
+		}
+		return size
+	case json.Number:
+		return len(javaScriptNumber(v))
+	case []any:
+		size := 2 + max(len(v)-1, 0)
+		for _, item := range v {
+			size += grpcMessagesSize(item)
+		}
+		return size
+	case map[string]any:
+		size := 2 + max(len(v)-1, 0)
+		for key, item := range v {
+			size += grpcMessagesSize(key) + 1 + grpcMessagesSize(item)
+		}
+		return size
+	case bool:
+		if v {
+			return 4
+		}
+		return 5
+	}
+	return 4 // null
+}
+
+// javaScriptNumber formats a number as JavaScript does: in decimal notation
+// from 1e-6 up to 1e21, and in exponent notation such as 1e+21 or 1e-7
+// outside that range.
+func javaScriptNumber(n json.Number) string {
+	f, err := strconv.ParseFloat(string(n), 64)
+	if err != nil {
+		return string(n)
+	}
+	if f == 0 {
+		return "0" // also for -0
+	}
+	if abs := math.Abs(f); abs >= 1e-6 && abs < 1e21 {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	text := strconv.FormatFloat(f, 'e', -1, 64)
+	mantissa, exponent, _ := strings.Cut(text, "e")
+	sign, digits := exponent[:1], strings.TrimLeft(exponent[1:], "0")
+	return mantissa + "e" + sign + digits
+}
+
+// grpcStreamDurationWarning explains why a configured duration_seconds makes
+// every run that reads the stream for the full duration fail or degrade: the
+// time spent reading counts as response time. Unset response time limits are
+// the schema defaults; it returns "" when no limit is reached or a value is
+// not known yet.
+func grpcStreamDurationWarning(duration types.Float64, degraded, maxResponse types.Int64) string {
+	if duration.IsNull() || duration.IsUnknown() || degraded.IsUnknown() || maxResponse.IsUnknown() {
+		return ""
+	}
+	limit := func(v types.Int64, def int64) int64 {
+		if v.IsNull() {
+			return def
+		}
+		return v.ValueInt64()
+	}
+	milliseconds := duration.ValueFloat64() * 1000
+	switch {
+	case milliseconds >= float64(limit(maxResponse, defaultMaxResponseTime)):
+		return fmt.Sprintf("The time spent reading a stream counts as response time, so a run that reads for the full %g seconds of duration_seconds fails at max_response_time (%d ms). Keep duration_seconds below max_response_time.", duration.ValueFloat64(), limit(maxResponse, defaultMaxResponseTime))
+	case milliseconds >= float64(limit(degraded, defaultDegradedResponseTime)):
+		return fmt.Sprintf("The time spent reading a stream counts as response time, so a run that reads for the full %g seconds of duration_seconds is degraded at degraded_response_time (%d ms). Keep duration_seconds below degraded_response_time.", duration.ValueFloat64(), limit(degraded, defaultDegradedResponseTime))
+	}
+	return ""
 }
