@@ -850,8 +850,10 @@ func sslMonitorRequestFromObject(ctx context.Context, obj types.Object, diags *d
 		Assertions: assertionsFromSet(ctx, model.Assertions, diags),
 	}
 
-	// An omitted mode behaves as "auto" but is stored as no mode, so
-	// "account_default" is sent as "auto" to always store a mode.
+	// An omitted mode is stored as no mode, which the API keeps only as a
+	// legacy alias for "auto". "account_default" is sent as "auto" so that
+	// every write stores a concrete mode and the monitor's behaviour does
+	// not depend on that alias.
 	request.SSLConfig.ClientCertificateMode = checkly.SSLClientCertificateModeAuto
 	if cert := objectAs[SSLMonitorClientCertificateModel](ctx, model.ClientCertificate, diags); cert != nil {
 		if mode := cert.Mode.ValueString(); mode != "" && mode != "account_default" {
