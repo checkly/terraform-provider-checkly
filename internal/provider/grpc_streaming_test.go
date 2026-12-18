@@ -369,9 +369,11 @@ func TestGRPCMonitorRequestFromModelRejectsStreamingInHealthMode(t *testing.T) {
 // back for a message sequence holding hard cases: unusual keys, escapes, lone
 // surrogates and numbers JavaScript writes in exponent form. testdata holds
 // the API's JSON (api.json) and the expected value of request.messages
-// (read.json). Checkly's Terraform export pins the same pair, as the string
+// (read.json). Checkly's Terraform export pins the same pair in its own
+// tests (TRICKY_GRPC_MESSAGES and TRICKY_GRPC_MESSAGES_READ), as the string
 // that jsonencode makes of the HCL it writes, so that an exported monitor
-// plans no change after import.
+// plans no change after import. A change to how the provider reads messages
+// back must change both copies together.
 func TestGRPCMessagesToValueMatchesTerraformExport(t *testing.T) {
 	t.Parallel()
 	api, err := os.ReadFile("testdata/grpc-messages/api.json")
