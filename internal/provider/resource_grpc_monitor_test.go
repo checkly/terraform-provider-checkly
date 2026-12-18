@@ -842,7 +842,7 @@ func TestGRPCMonitorRequestWithDefaults(t *testing.T) {
 			"bfbs_content":       types.StringValue(""),
 			"method":             types.StringValue("a.B/C"),
 			"message":            types.StringValue(""),
-			"messages":           grpcMessagesValue{StringValue: types.StringNull()},
+			"messages":           types.ListValueMust(grpcMessageType{}, []attr.Value{}),
 			"stream_termination": types.ObjectNull(grpcMonitorStreamTerminationAttrTypes),
 			"metadata": types.SetValueMust(metadataType, []attr.Value{
 				types.ObjectValueMust(grpcMonitorMetadataAttrTypes, map[string]attr.Value{
@@ -900,17 +900,19 @@ func TestAccGRPCMonitorStreaming(t *testing.T) {
 	accTestCase(t, []resource.TestStep{
 		{
 			Config: grpcMonitorStreamingConfig(`
-				messages = jsonencode([
-				  { name = "first", count = 2.5, tags = ["a", "b"], nested = { z = 1, a = null } },
-				  { name = "second", big = 1e21 },
-				])
+				messages = [
+				  jsonencode({ name = "first", count = 2.5, tags = ["a", "b"], nested = { z = 1, a = null } }),
+				  jsonencode({ name = "second", big = 1e21 }),
+				]
 				stream_termination = {
 				  duration_seconds = 5.5
 				  max_messages     = 5
 				}
 			`),
 			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckResourceAttr(name, "request.messages", `[{"count":2.5,"name":"first","nested":{"a":null,"z":1},"tags":["a","b"]},{"big":1000000000000000000000,"name":"second"}]`),
+				resource.TestCheckResourceAttr(name, "request.messages.#", "2"),
+				resource.TestCheckResourceAttr(name, "request.messages.0", `{"count":2.5,"name":"first","nested":{"a":null,"z":1},"tags":["a","b"]}`),
+				resource.TestCheckResourceAttr(name, "request.messages.1", `{"big":1000000000000000000000,"name":"second"}`),
 				resource.TestCheckResourceAttr(name, "request.message", ""),
 				resource.TestCheckResourceAttr(name, "request.stream_termination.duration_seconds", "5.5"),
 				resource.TestCheckResourceAttr(name, "request.stream_termination.max_messages", "5"),
@@ -930,7 +932,7 @@ func TestAccGRPCMonitorStreaming(t *testing.T) {
 				}
 			`),
 			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckNoResourceAttr(name, "request.messages"),
+				resource.TestCheckResourceAttr(name, "request.messages.#", "0"),
 				resource.TestCheckResourceAttr(name, "request.message", `{"name":"single"}`),
 				resource.TestCheckNoResourceAttr(name, "request.stream_termination.duration_seconds"),
 				resource.TestCheckResourceAttr(name, "request.stream_termination.max_messages", "3"),
@@ -939,10 +941,11 @@ func TestAccGRPCMonitorStreaming(t *testing.T) {
 		{
 			// Remove the limits, then bring back a sequence without them.
 			Config: grpcMonitorStreamingConfig(`
-				messages = jsonencode([{ name = "again" }])
+				messages = [jsonencode({ name = "again" })]
 			`),
 			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckResourceAttr(name, "request.messages", `[{"name":"again"}]`),
+				resource.TestCheckResourceAttr(name, "request.messages.#", "1"),
+				resource.TestCheckResourceAttr(name, "request.messages.0", `{"name":"again"}`),
 				resource.TestCheckResourceAttr(name, "request.message", ""),
 				resource.TestCheckNoResourceAttr(name, "request.stream_termination"),
 			),
@@ -951,7 +954,7 @@ func TestAccGRPCMonitorStreaming(t *testing.T) {
 			// Remove the sequence without setting message.
 			Config: grpcMonitorStreamingConfig(``),
 			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckNoResourceAttr(name, "request.messages"),
+				resource.TestCheckResourceAttr(name, "request.messages.#", "0"),
 				resource.TestCheckNoResourceAttr(name, "request.stream_termination"),
 			),
 		},
@@ -966,11 +969,10 @@ func TestAccGRPCMonitorStreamingInvalidConfig(t *testing.T) {
 	}{
 		{"message and messages", `
 			message  = jsonencode({ name = "single" })
-			messages = jsonencode([{ name = "first" }])
+			messages = [jsonencode({ name = "first" })]
 		`, `use either message or messages, not both`},
-		{"empty sequence", `messages = jsonencode([])`, `messages must be a JSON array with 1 to 100 messages`},
-		{"object instead of array", `messages = jsonencode({ name = "first" })`, `messages must be a JSON array`},
-		{"inexact number", `messages = jsonencode([{ id = 1234567890123456789 }])`, `cannot store\s+exactly`},
+		{"not JSON", `messages = ["{"]`, `messages\[0\] must be JSON`},
+		{"inexact number", `messages = [jsonencode({ id = 1234567890123456789 })]`, `cannot store\s+exactly`},
 		{"empty limits", `stream_termination = {}`, `requires duration_seconds or max_messages`},
 		{"duration at timeout", `
 			timeout = 10

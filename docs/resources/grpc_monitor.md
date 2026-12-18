@@ -167,7 +167,7 @@ Optional:
 - `grpc_mode` (String) The gRPC monitoring mode. Possible values are `BEHAVIOR` (invokes a unary or streaming method, requires `method`) and `HEALTH` (queries the standard gRPC health-check service, allows `service`). Defaults to `BEHAVIOR`.
 - `ip_family` (String) The IP family to use when executing the gRPC check. Possible values are `IPv4` and `IPv6`. Defaults to `IPv4`.
 - `message` (String) The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode, for a unary or server streaming method. Must be at most `65536` characters. Must not be set in `HEALTH` mode. Can't be combined with `messages`.
-- `messages` (String) The JSON-encoded array of request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method. Use `jsonencode([...])`. Must contain between `1` and `100` messages and be at most `64` KiB. Checkly stores numbers as 64-bit floating point values, so an integer beyond 2^53 must be written as a string, which JSON for protobuf accepts for 64-bit integer fields. Must not be set in `HEALTH` mode. Can't be combined with `message`.
+- `messages` (List of String) The JSON request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method, one `jsonencode(...)` per message. Must hold at most `100` messages and be at most `64` KiB in all. An empty list, the default, sends no sequence. Checkly stores numbers as 64-bit floating point values, so an integer beyond 2^53 must be written as a string, which JSON for protobuf accepts for 64-bit integer fields. Must not be set in `HEALTH` mode. Can't be combined with `message`.
 - `metadata` (Attributes Set) gRPC metadata (request headers) sent with the call. Must contain at most `50` elements. (see [below for nested schema](#nestedatt--request--metadata))
 - `method` (String) The fully-qualified gRPC method to invoke in `BEHAVIOR` mode (e.g. `package.Service/Method`). Required in `BEHAVIOR` mode; must not be set in `HEALTH` mode.
 - `proto_content` (String) The inline `.proto` file source used when `service_definition = "PROTO_FILE"` in `BEHAVIOR` mode, where it is required. Must be at most `102400` characters. Must not be set in `HEALTH` mode or when `encoding = "FLATBUFFERS"`.
@@ -309,7 +309,7 @@ terraform import checkly_grpc_monitor.example 3ffee447-5c86-4c56-b95a-2e1b4d1a12
 
 ## Streaming RPCs
 
-Client streaming and bidirectional streaming methods take `messages`, a JSON array of request messages written with `jsonencode`, instead of `message`. Unary and server streaming methods take `message`. The two cannot be combined. Pick by the request type in the `.proto` definition: with the `stream` keyword, as in `rpc Chat (stream Request) returns (stream Reply)` or `rpc Upload (stream Request) returns (Reply)`, use `messages`; without it, use `message`. The provider cannot check this, so the wrong one applies and every run fails.
+Client streaming and bidirectional streaming methods take `messages`, a list of request messages, each written with `jsonencode` like `message`, instead of `message`. Unary and server streaming methods take `message`. The two cannot be combined. Pick by the request type in the `.proto` definition: with the `stream` keyword, as in `rpc Chat (stream Request) returns (stream Reply)` or `rpc Upload (stream Request) returns (Reply)`, use `messages`; without it, use `message`. The provider cannot check this, so the wrong one applies and every run fails.
 
 ```terraform
 resource "checkly_grpc_monitor" "chat" {
@@ -324,7 +324,10 @@ resource "checkly_grpc_monitor" "chat" {
     port   = 443
     method = "example.Chat/Exchange"
 
-    messages = jsonencode([{ name = "first" }, { name = "second" }])
+    messages = [
+      jsonencode({ name = "first" }),
+      jsonencode({ name = "second" }),
+    ]
     stream_termination = {
       duration_seconds = 10
       max_messages     = 5
@@ -340,7 +343,7 @@ resource "checkly_grpc_monitor" "chat" {
 }
 ```
 
-- `messages` holds 1 to 100 messages of at most 64 KiB in total. Checkly sends each message once, in order, then closes its side of the stream, so a message cannot depend on an earlier response. Checkly stores numbers as 64-bit floating point values, so write an integer beyond 2^53, such as a 64-bit ID, as a string, which JSON for protobuf accepts.
+- `messages` holds up to 100 messages of at most 64 KiB in total; an empty list sends no sequence. A message can come from a file, as in `file("first.json")`, and a list in a variable becomes messages with `[for m in var.messages : jsonencode(m)]`. Checkly sends each message once, in order, then closes its side of the stream, so a message cannot depend on an earlier response. Checkly stores numbers as 64-bit floating point values, so write an integer beyond 2^53, such as a 64-bit ID, as a string, which JSON for protobuf accepts.
 - `stream_termination` stops reading a server or bidirectional stream at whichever limit is reached first. Set it for a stream the server does not end; without it, the check reads until the server ends the stream or `timeout` is reached, which fails the check. Client streaming methods do not accept it. `max_messages` counts received messages and is an upper bound, not a minimum.
 - The time spent reading a stream counts as response time. Set `degraded_response_time` and `max_response_time` above `duration_seconds`, or every run that reads for the full duration is degraded or fails. The provider warns when `duration_seconds` reaches either of them.
 - The response of a server or bidirectional stream is an array of the received messages, so assertions select from it with paths such as `$[0].status`. The response of a client streaming method is a single message.

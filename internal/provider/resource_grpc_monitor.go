@@ -100,24 +100,24 @@ type GRPCMonitorResourceModel struct {
 
 // GRPCMonitorRequestModel describes the request attribute data model.
 type GRPCMonitorRequestModel struct {
-	Host              types.String      `tfsdk:"host"`
-	Port              types.Int64       `tfsdk:"port"`
-	IPFamily          types.String      `tfsdk:"ip_family"`
-	GRPCMode          types.String      `tfsdk:"grpc_mode"`
-	TLS               types.Bool        `tfsdk:"tls"`
-	SkipSSL           types.Bool        `tfsdk:"skip_ssl"`
-	Timeout           types.Int64       `tfsdk:"timeout"`
-	Encoding          types.String      `tfsdk:"encoding"`
-	Service           types.String      `tfsdk:"service"`
-	ServiceDefinition types.String      `tfsdk:"service_definition"`
-	ProtoContent      types.String      `tfsdk:"proto_content"`
-	BfbsContent       types.String      `tfsdk:"bfbs_content"`
-	Method            types.String      `tfsdk:"method"`
-	Message           types.String      `tfsdk:"message"`
-	Messages          grpcMessagesValue `tfsdk:"messages"`
-	StreamTermination types.Object      `tfsdk:"stream_termination"`
-	Metadata          types.Set         `tfsdk:"metadata"`
-	Assertions        types.Set         `tfsdk:"assertions"`
+	Host              types.String `tfsdk:"host"`
+	Port              types.Int64  `tfsdk:"port"`
+	IPFamily          types.String `tfsdk:"ip_family"`
+	GRPCMode          types.String `tfsdk:"grpc_mode"`
+	TLS               types.Bool   `tfsdk:"tls"`
+	SkipSSL           types.Bool   `tfsdk:"skip_ssl"`
+	Timeout           types.Int64  `tfsdk:"timeout"`
+	Encoding          types.String `tfsdk:"encoding"`
+	Service           types.String `tfsdk:"service"`
+	ServiceDefinition types.String `tfsdk:"service_definition"`
+	ProtoContent      types.String `tfsdk:"proto_content"`
+	BfbsContent       types.String `tfsdk:"bfbs_content"`
+	Method            types.String `tfsdk:"method"`
+	Message           types.String `tfsdk:"message"`
+	Messages          types.List   `tfsdk:"messages"`
+	StreamTermination types.Object `tfsdk:"stream_termination"`
+	Metadata          types.Set    `tfsdk:"metadata"`
+	Assertions        types.Set    `tfsdk:"assertions"`
 }
 
 // GRPCMonitorMetadataModel describes the data model of a request.metadata
@@ -147,7 +147,7 @@ var grpcMonitorRequestAttrTypes = map[string]attr.Type{
 	"bfbs_content":       types.StringType,
 	"method":             types.StringType,
 	"message":            types.StringType,
-	"messages":           grpcMessagesType{},
+	"messages":           types.ListType{ElemType: grpcMessageType{}},
 	"stream_termination": types.ObjectType{AttrTypes: grpcMonitorStreamTerminationAttrTypes},
 	"metadata":           types.SetType{ElemType: types.ObjectType{AttrTypes: grpcMonitorMetadataAttrTypes}},
 	"assertions":         types.SetType{ElemType: types.ObjectType{AttrTypes: assertionAttrTypes}},
@@ -344,10 +344,12 @@ func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaReq
 							noNULCharacterValidator{},
 						},
 					},
-					"messages": schema.StringAttribute{
+					"messages": schema.ListAttribute{
 						Optional:    true,
-						CustomType:  grpcMessagesType{},
-						Description: "The JSON-encoded array of request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method. Use `jsonencode([...])`. Must contain between `1` and `100` messages and be at most `64` KiB. Checkly stores numbers as 64-bit floating point values, so an integer beyond 2^53 must be written as a string, which JSON for protobuf accepts for 64-bit integer fields. Must not be set in `HEALTH` mode. Can't be combined with `message`.",
+						Computed:    true,
+						Default:     emptyListDefault(grpcMessageType{}),
+						ElementType: grpcMessageType{},
+						Description: "The JSON request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method, one `jsonencode(...)` per message. Must hold at most `100` messages and be at most `64` KiB in all. An empty list, the default, sends no sequence. Checkly stores numbers as 64-bit floating point values, so an integer beyond 2^53 must be written as a string, which JSON for protobuf accepts for 64-bit integer fields. Must not be set in `HEALTH` mode. Can't be combined with `message`.",
 					},
 					"stream_termination": schema.SingleNestedAttribute{
 						Optional:    true,
@@ -531,7 +533,7 @@ func (r *GRPCMonitorResource) ValidateConfig(ctx context.Context, req resource.V
 		mode:        configuredString(request.GRPCMode, "BEHAVIOR"),
 		timeout:     timeout,
 		message:     configuredState(request.Message),
-		messages:    request.Messages.StringValue,
+		messages:    request.Messages,
 		termination: termination,
 	})
 	if err != nil {
@@ -1066,7 +1068,7 @@ func grpcMonitorRequestFromModel(ctx context.Context, model GRPCMonitorRequestMo
 	// ValidateConfig skips values that are unknown at plan time. In HEALTH
 	// mode the API discards a sequence or limits that become known only at
 	// apply, which would leave state and Checkly out of step.
-	if model.GRPCMode.ValueString() == string(checkly.GRPCModeHealth) && (!model.Messages.IsNull() || !model.StreamTermination.IsNull()) {
+	if model.GRPCMode.ValueString() == string(checkly.GRPCModeHealth) && (len(model.Messages.Elements()) > 0 || !model.StreamTermination.IsNull()) {
 		diags.AddAttributeError(path.Root("request"), "Invalid gRPC Streaming Configuration", "messages and stream_termination cannot be used when grpc_mode is HEALTH")
 	}
 	config := checkly.GRPCConfig{

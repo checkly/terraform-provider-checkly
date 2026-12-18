@@ -22,6 +22,29 @@ import (
 	"github.com/checkly/checkly-go-sdk/v2"
 )
 
+// grpcMessages returns a known request.messages list holding the given
+// messages; a nil message is unknown.
+func grpcMessages(texts ...*string) types.List {
+	elements := make([]attr.Value, len(texts))
+	for i, text := range texts {
+		if text == nil {
+			elements[i] = grpcMessageValue{StringValue: types.StringUnknown()}
+		} else {
+			elements[i] = grpcMessageValue{StringValue: types.StringValue(*text)}
+		}
+	}
+	return types.ListValueMust(grpcMessageType{}, elements)
+}
+
+// grpcMessageList returns a known request.messages list of known messages.
+func grpcMessageList(texts ...string) types.List {
+	pointers := make([]*string, len(texts))
+	for i := range texts {
+		pointers[i] = &texts[i]
+	}
+	return grpcMessages(pointers...)
+}
+
 func TestGRPCStreamingResourceRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,7 +66,7 @@ func TestGRPCStreamingResourceRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %v", diags)
 	}
 	limits := objectAs[GRPCMonitorStreamTerminationModel](ctx, model.StreamTermination, &diags)
-	if !model.Messages.IsNull() || limits == nil || !limits.DurationSeconds.IsNull() || limits.MaxMessages.ValueInt64() != 5 {
+	if len(model.Messages.Elements()) != 0 || limits == nil || !limits.DurationSeconds.IsNull() || limits.MaxMessages.ValueInt64() != 5 {
 		t.Fatalf("unset streaming settings not null: %+v", model)
 	}
 
@@ -63,30 +86,38 @@ func TestGRPCStreamingValidation(t *testing.T) {
 	limits := func(duration types.Float64, count types.Int64) *GRPCMonitorStreamTerminationModel {
 		return &GRPCMonitorStreamTerminationModel{DurationSeconds: duration, MaxMessages: count}
 	}
-	behavior := func(messages string) grpcStreamingConfig {
-		return grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringValue(messages)}
+	behavior := func(messages ...string) grpcStreamingConfig {
+		return grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: grpcMessageList(messages...)}
 	}
+	many := make([]string, 101)
+	for i := range many {
+		many[i] = "{}"
+	}
+	unknown := "x"
 	for _, test := range []struct {
 		name      string
 		config    grpcStreamingConfig
 		wantError string
 	}{
-		{name: "sequence", config: behavior(`[{}, {"name":"second"}]`)},
-		{name: "unknown sequence", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringUnknown()}},
-		{name: "limits", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringNull(), termination: limits(types.Float64Value(10.5), types.Int64Value(5))}},
-		{name: "unknown timeout", config: grpcStreamingConfig{mode: "BEHAVIOR", messages: types.StringNull(), termination: limits(types.Float64Value(100), types.Int64Null())}},
-		{name: "conflicting inputs", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, message: valueSet, messages: types.StringValue("[{}]")}, wantError: "not both"},
-		{name: "empty sequence", config: behavior("[]"), wantError: "JSON array"},
-		{name: "empty string", config: behavior(""), wantError: "JSON array"},
-		{name: "invalid JSON", config: behavior("{"), wantError: "JSON array"},
-		{name: "object", config: behavior("{}"), wantError: "JSON array"},
-		{name: "too many messages", config: behavior("[" + strings.Repeat("{},", 100) + "{}]"), wantError: "JSON array"},
-		{name: "too large", config: behavior(`["` + strings.Repeat("a", 64*1024) + `"]`), wantError: "JSON array"},
-		{name: "health", config: grpcStreamingConfig{mode: "HEALTH", messages: types.StringValue("[{}]")}, wantError: "HEALTH"},
-		{name: "health limits", config: grpcStreamingConfig{mode: "HEALTH", messages: types.StringNull(), termination: limits(types.Float64Null(), types.Int64Value(1))}, wantError: "HEALTH"},
-		{name: "empty limits", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringNull(), termination: limits(types.Float64Null(), types.Int64Null())}, wantError: "requires duration_seconds or max_messages"},
-		{name: "zero duration", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringNull(), termination: limits(types.Float64Value(0), types.Int64Null())}, wantError: "duration_seconds"},
-		{name: "deadline", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 10, messages: types.StringNull(), termination: limits(types.Float64Value(10), types.Int64Null())}, wantError: "below timeout"},
+		{name: "sequence", config: behavior(`{}`, `{"name":"second"}`, `"plain"`, `null`, `[1,2]`)},
+		{name: "unknown sequence", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.ListUnknown(grpcMessageType{})}},
+		{name: "unknown message", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: grpcMessages(nil, &unknown)}, wantError: "messages[1] must be JSON"},
+		{name: "limits", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.ListNull(grpcMessageType{}), termination: limits(types.Float64Value(10.5), types.Int64Value(5))}},
+		{name: "unknown timeout", config: grpcStreamingConfig{mode: "BEHAVIOR", messages: types.ListNull(grpcMessageType{}), termination: limits(types.Float64Value(100), types.Int64Null())}},
+		{name: "conflicting inputs", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, message: valueSet, messages: grpcMessageList("{}")}, wantError: "not both"},
+		{name: "empty sequence", config: behavior()},
+		{name: "empty sequence with message", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, message: valueSet, messages: grpcMessageList()}},
+		{name: "health with empty sequence", config: grpcStreamingConfig{mode: "HEALTH", messages: grpcMessageList()}},
+		{name: "empty string", config: behavior(""), wantError: "messages[0] must be JSON"},
+		{name: "invalid JSON", config: behavior("{}", "{"), wantError: "messages[1] must be JSON"},
+		{name: "too many messages", config: behavior(many...), wantError: "at most 100 messages"},
+		{name: "too large", config: behavior(`"`+strings.Repeat("a", 32*1024)+`"`, `"`+strings.Repeat("a", 32*1024)+`"`), wantError: "64 KiB"},
+		{name: "health", config: grpcStreamingConfig{mode: "HEALTH", messages: grpcMessageList("{}")}, wantError: "HEALTH"},
+		{name: "null message", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.ListValueMust(grpcMessageType{}, []attr.Value{grpcMessageValue{StringValue: types.StringNull()}})}, wantError: "not null"},
+		{name: "health limits", config: grpcStreamingConfig{mode: "HEALTH", messages: types.ListNull(grpcMessageType{}), termination: limits(types.Float64Null(), types.Int64Value(1))}, wantError: "HEALTH"},
+		{name: "empty limits", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.ListNull(grpcMessageType{}), termination: limits(types.Float64Null(), types.Int64Null())}, wantError: "requires duration_seconds or max_messages"},
+		{name: "zero duration", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.ListNull(grpcMessageType{}), termination: limits(types.Float64Value(0), types.Int64Null())}, wantError: "duration_seconds"},
+		{name: "deadline", config: grpcStreamingConfig{mode: "BEHAVIOR", timeout: 10, messages: types.ListNull(grpcMessageType{}), termination: limits(types.Float64Value(10), types.Int64Null())}, wantError: "below timeout"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := validateGRPCStreaming(test.config)
@@ -103,7 +134,7 @@ func TestGRPCStreamingValidation(t *testing.T) {
 	}
 }
 
-func TestGRPCMessageSequenceDiffPreservesMeaning(t *testing.T) {
+func TestGRPCMessageDiffPreservesMeaning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		previous, next string
@@ -115,11 +146,11 @@ func TestGRPCMessageSequenceDiffPreservesMeaning(t *testing.T) {
 		{`[{"number":9007199254740992}]`, `[{"number":9007199254740993}]`, false},
 		{`[{"id":1},{"id":2}]`, `[{"id":2},{"id":1}]`, false},
 	} {
-		previous := grpcMessagesValue{StringValue: types.StringValue(tc.previous)}
-		next := grpcMessagesValue{StringValue: types.StringValue(tc.next)}
+		previous := grpcMessageValue{StringValue: types.StringValue(tc.previous)}
+		next := grpcMessageValue{StringValue: types.StringValue(tc.next)}
 		got, diags := previous.StringSemanticEquals(context.Background(), next)
 		if diags.HasError() || got != tc.equal {
-			t.Fatalf("sequence diff equality = %v, want %v for %s and %s", got, tc.equal, tc.previous, tc.next)
+			t.Fatalf("message diff equality = %v, want %v for %s and %s", got, tc.equal, tc.previous, tc.next)
 		}
 	}
 }
@@ -140,7 +171,7 @@ func TestGRPCMessagesSizeMatchesAPI(t *testing.T) {
 		{`[0.0000001, 1000000000000000000000, 1e20, 0.000001, -0, 2.50]`, len(`[1e-7,1e+21,100000000000000000000,0.000001,0,2.5]`)},
 		{`[true, false, null, {"k": [], "l": {}}]`, len(`[true,false,null,{"k":[],"l":{}}]`)},
 	} {
-		value, err := decodeGRPCMessages(tc.text)
+		value, err := decodeGRPCMessage(tc.text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,8 +181,8 @@ func TestGRPCMessagesSizeMatchesAPI(t *testing.T) {
 	}
 	// jsonencode escapes <, > and &, which the API does not count as six
 	// bytes each, so a sequence at the limit must pass.
-	text := `["` + strings.Repeat(`\u003c`, 64*1024-4) + `"]`
-	if err := validateGRPCStreaming(grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringValue(text)}); err != nil {
+	text := `"` + strings.Repeat(`\u003c`, 64*1024-4) + `"`
+	if err := validateGRPCStreaming(grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: grpcMessageList(text)}); err != nil {
 		t.Errorf("escaped sequence at the limit rejected: %v", err)
 	}
 }
@@ -211,7 +242,7 @@ func TestGRPCStreamingRemovalClearsStoredSettings(t *testing.T) {
 		GRPCMode:          types.StringValue("BEHAVIOR"),
 		Method:            types.StringValue("example.Chat/Exchange"),
 		Message:           types.StringValue(""),
-		Messages:          grpcMessagesValue{StringValue: types.StringNull()},
+		Messages:          grpcMessageList(),
 		StreamTermination: types.ObjectNull(grpcMonitorStreamTerminationAttrTypes),
 		Metadata:          types.SetNull(types.ObjectType{AttrTypes: grpcMonitorMetadataAttrTypes}),
 		Assertions:        types.SetNull(types.ObjectType{AttrTypes: assertionAttrTypes}),
@@ -241,15 +272,15 @@ func TestGRPCStreamingRemovalClearsStoredSettings(t *testing.T) {
 
 func TestGRPCMessagesNumbers(t *testing.T) {
 	t.Parallel()
-	behavior := func(messages string) grpcStreamingConfig {
-		return grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: types.StringValue(messages)}
+	behavior := func(message string) grpcStreamingConfig {
+		return grpcStreamingConfig{mode: "BEHAVIOR", timeout: 60, messages: grpcMessageList(message)}
 	}
-	for _, text := range []string{`[{"n":0.1}]`, `[{"n":1e21}]`, `[{"n":9007199254740992}]`, `[{"n":-2.5e-7}]`} {
+	for _, text := range []string{`{"n":0.1}`, `{"n":1e21}`, `{"n":9007199254740992}`, `{"n":-2.5e-7}`} {
 		if err := validateGRPCStreaming(behavior(text)); err != nil {
 			t.Errorf("%s rejected: %v", text, err)
 		}
 	}
-	for _, text := range []string{`[{"id":1234567890123456789}]`, `[{"n":9007199254740993}]`, `[{"n":1e400}]`} {
+	for _, text := range []string{`{"id":1234567890123456789}`, `{"n":9007199254740993}`, `{"n":1e400}`} {
 		if err := validateGRPCStreaming(behavior(text)); err == nil || !strings.Contains(err.Error(), "cannot store exactly") {
 			t.Errorf("%s: error = %v, want one about storing the number exactly", text, err)
 		}
@@ -257,19 +288,29 @@ func TestGRPCMessagesNumbers(t *testing.T) {
 
 	// The API answers with JavaScript's number text; state holds what
 	// jsonencode writes for the same value, so an import plans no change.
-	got := grpcMessagesToValue([]json.RawMessage{json.RawMessage(`{"z":1e+21,"a":1e-7,"m":[2.5,-3]}`)}).ValueString()
-	if want := `[{"a":0.0000001,"m":[2.5,-3],"z":1000000000000000000000}]`; got != want {
+	got := grpcMessagesToValue([]json.RawMessage{json.RawMessage(`{"z":1e+21,"a":1e-7,"m":[2.5,-3]}`), json.RawMessage(`1e-7`)})
+	if want := grpcMessageList(`{"a":0.0000001,"m":[2.5,-3],"z":1000000000000000000000}`, `0.0000001`); !got.Equal(want) {
 		t.Errorf("grpcMessagesToValue = %s, want %s", got, want)
 	}
 }
 
 func TestGRPCMessagesFromValueRejectsValuesKnownAtApply(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{"[]", "{}", "{", `[{"id":1234567890123456789}]`} {
+	for name, list := range map[string]types.List{
+		"invalid JSON":    grpcMessageList("{"),
+		"rounded number":  grpcMessageList(`{"id":1234567890123456789}`),
+		"null message":    types.ListValueMust(grpcMessageType{}, []attr.Value{grpcMessageValue{StringValue: types.StringNull()}}),
+		"unknown message": grpcMessages(nil),
+	} {
 		var diags diag.Diagnostics
-		if got := grpcMessagesFromValue(grpcMessagesValue{StringValue: types.StringValue(text)}, &diags); got != nil || !diags.HasError() {
-			t.Errorf("%s: messages = %s, diagnostics %v, want an error", text, got, diags)
+		if got := grpcMessagesFromValue(list, &diags); got != nil || !diags.HasError() {
+			t.Errorf("%s: messages = %s, diagnostics %v, want an error", name, got, diags)
 		}
+	}
+	var diags diag.Diagnostics
+	got := grpcMessagesFromValue(grpcMessageList(`{"name":"first"}`, `"second"`), &diags)
+	if diags.HasError() || len(got) != 2 || string(got[0]) != `{"name":"first"}` || string(got[1]) != `"second"` {
+		t.Errorf("messages = %s, diagnostics %v", got, diags)
 	}
 }
 
@@ -344,11 +385,11 @@ func TestGRPCMonitorRequestFromModelRejectsStreamingInHealthMode(t *testing.T) {
 	})
 	for name, model := range map[string]GRPCMonitorRequestModel{
 		"messages": {
-			Messages:          grpcMessagesValue{StringValue: types.StringValue("[{}]")},
+			Messages:          grpcMessageList("{}"),
 			StreamTermination: types.ObjectNull(grpcMonitorStreamTerminationAttrTypes),
 		},
 		"stream_termination": {
-			Messages:          grpcMessagesValue{StringValue: types.StringNull()},
+			Messages:          grpcMessageList(),
 			StreamTermination: limits,
 		},
 	} {
@@ -368,12 +409,13 @@ func TestGRPCMonitorRequestFromModelRejectsStreamingInHealthMode(t *testing.T) {
 // TestGRPCMessagesToValueMatchesTerraformExport pins what the provider reads
 // back for a message sequence holding hard cases: unusual keys, escapes, lone
 // surrogates and numbers JavaScript writes in exponent form. testdata holds
-// the API's JSON (api.json) and the expected value of request.messages
-// (read.json). Checkly's Terraform export pins the same pair in its own
-// tests (TRICKY_GRPC_MESSAGES and TRICKY_GRPC_MESSAGES_READ), as the string
-// that jsonencode makes of the HCL it writes, so that an exported monitor
-// plans no change after import. A change to how the provider reads messages
-// back must change both copies together.
+// the API's JSON (api.json) and the expected elements of request.messages as
+// a JSON array of strings (read.json). Checkly's Terraform export pins the
+// same pair in its own tests (TRICKY_GRPC_MESSAGES and
+// TRICKY_GRPC_MESSAGES_READ), as the string that jsonencode makes of the HCL
+// it writes for each message, so that an exported monitor plans no change
+// after import. A change to how the provider reads messages back must change
+// both copies together.
 func TestGRPCMessagesToValueMatchesTerraformExport(t *testing.T) {
 	t.Parallel()
 	api, err := os.ReadFile("testdata/grpc-messages/api.json")
@@ -388,7 +430,11 @@ func TestGRPCMessagesToValueMatchesTerraformExport(t *testing.T) {
 	if err := json.Unmarshal(api, &messages); err != nil {
 		t.Fatal(err)
 	}
-	if got := grpcMessagesToValue(messages).ValueString(); got != string(want) {
-		t.Errorf("grpcMessagesToValue =\n%s\nwant\n%s", got, want)
+	var texts []string
+	if err := json.Unmarshal(want, &texts); err != nil {
+		t.Fatal(err)
+	}
+	if got := grpcMessagesToValue(messages); !got.Equal(grpcMessageList(texts...)) {
+		t.Errorf("grpcMessagesToValue =\n%s\nwant\n%s", got, texts)
 	}
 }

@@ -44,28 +44,30 @@ var grpcMonitorStreamTerminationAttrTypes = map[string]attr.Type{
 }
 
 var (
-	_ basetypes.StringTypable                    = grpcMessagesType{}
-	_ basetypes.StringValuableWithSemanticEquals = grpcMessagesValue{}
+	_ basetypes.StringTypable                    = grpcMessageType{}
+	_ basetypes.StringValuableWithSemanticEquals = grpcMessageValue{}
 )
 
-type grpcMessagesType struct {
+// grpcMessageType is the type of an element of request.messages: one request
+// message as JSON text.
+type grpcMessageType struct {
 	basetypes.StringType
 }
 
-func (t grpcMessagesType) Equal(o attr.Type) bool {
-	other, ok := o.(grpcMessagesType)
+func (t grpcMessageType) Equal(o attr.Type) bool {
+	other, ok := o.(grpcMessageType)
 	return ok && t.StringType.Equal(other.StringType)
 }
 
-func (t grpcMessagesType) String() string {
-	return "grpcMessagesType"
+func (t grpcMessageType) String() string {
+	return "grpcMessageType"
 }
 
-func (t grpcMessagesType) ValueFromString(ctx context.Context, in basetypes.StringValue) (basetypes.StringValuable, diag.Diagnostics) {
-	return grpcMessagesValue{StringValue: in}, nil
+func (t grpcMessageType) ValueFromString(ctx context.Context, in basetypes.StringValue) (basetypes.StringValuable, diag.Diagnostics) {
+	return grpcMessageValue{StringValue: in}, nil
 }
 
-func (t grpcMessagesType) ValueFromTerraform(ctx context.Context, in tftypes.Value) (attr.Value, error) {
+func (t grpcMessageType) ValueFromTerraform(ctx context.Context, in tftypes.Value) (attr.Value, error) {
 	value, err := t.StringType.ValueFromTerraform(ctx, in)
 	if err != nil {
 		return nil, err
@@ -74,44 +76,45 @@ func (t grpcMessagesType) ValueFromTerraform(ctx context.Context, in tftypes.Val
 	if !ok {
 		return nil, fmt.Errorf("unexpected value type %T", value)
 	}
-	return grpcMessagesValue{StringValue: stringValue}, nil
+	return grpcMessageValue{StringValue: stringValue}, nil
 }
 
-func (t grpcMessagesType) ValueType(ctx context.Context) attr.Value {
-	return grpcMessagesValue{}
+func (t grpcMessageType) ValueType(ctx context.Context) attr.Value {
+	return grpcMessageValue{}
 }
 
-type grpcMessagesValue struct {
+type grpcMessageValue struct {
 	basetypes.StringValue
 }
 
-func (v grpcMessagesValue) Equal(o attr.Value) bool {
-	other, ok := o.(grpcMessagesValue)
+func (v grpcMessageValue) Equal(o attr.Value) bool {
+	other, ok := o.(grpcMessageValue)
 	return ok && v.StringValue.Equal(other.StringValue)
 }
 
-func (v grpcMessagesValue) Type(ctx context.Context) attr.Type {
-	return grpcMessagesType{}
+func (v grpcMessageValue) Type(ctx context.Context) attr.Type {
+	return grpcMessageType{}
 }
 
-// PostgreSQL JSONB and API serialization can reorder object keys. Ignore those
-// changes while preserving message order, value types, and numeric precision.
-func (v grpcMessagesValue) StringSemanticEquals(ctx context.Context, newValuable basetypes.StringValuable) (bool, diag.Diagnostics) {
+// StringSemanticEquals ignores the order of object keys, which Checkly does
+// not keep, and how a number is written, while keeping value types and
+// numeric precision.
+func (v grpcMessageValue) StringSemanticEquals(ctx context.Context, newValuable basetypes.StringValuable) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	newValue, ok := newValuable.(grpcMessagesValue)
+	newValue, ok := newValuable.(grpcMessageValue)
 	if !ok {
 		diags.AddError("Semantic Equality Check Error", fmt.Sprintf("Expected value type %T, got %T.", v, newValuable))
 		return false, diags
 	}
-	return grpcMessagesEqual(v.ValueString(), newValue.ValueString()), diags
+	return grpcMessageEqual(v.ValueString(), newValue.ValueString()), diags
 }
 
-func grpcMessagesEqual(previous, next string) bool {
-	oldValue, err := decodeGRPCMessages(previous)
+func grpcMessageEqual(previous, next string) bool {
+	oldValue, err := decodeGRPCMessage(previous)
 	if err != nil {
 		return false
 	}
-	newValue, err := decodeGRPCMessages(next)
+	newValue, err := decodeGRPCMessage(next)
 	if err != nil {
 		return false
 	}
@@ -124,8 +127,8 @@ func grpcMessagesEqual(previous, next string) bool {
 	return reflect.DeepEqual(mapGRPCNumbers(oldValue, toRat), mapGRPCNumbers(newValue, toRat))
 }
 
-// decodeGRPCMessages decodes JSON text, keeping each number as written.
-func decodeGRPCMessages(text string) (any, error) {
+// decodeGRPCMessage decodes JSON text, keeping each number as written.
+func decodeGRPCMessage(text string) (any, error) {
 	if !json.Valid([]byte(text)) {
 		return nil, errors.New("invalid JSON")
 	}
@@ -182,45 +185,80 @@ func inexactGRPCNumber(value any) string {
 // grpcMessagesFromValue converts request.messages to its API representation.
 // ValidateConfig checks a value known at plan time; one that becomes known
 // only at apply is checked here, as the API would store a rounded number and
-// sending an empty sequence as null would remove the stored messages.
-func grpcMessagesFromValue(v grpcMessagesValue, diags *diag.Diagnostics) []json.RawMessage {
-	if v.IsNull() || v.IsUnknown() {
+// sending a malformed message would fail the update. An empty list is no
+// sequence, which the SDK sends as null to remove a stored one.
+func grpcMessagesFromValue(list types.List, diags *diag.Diagnostics) []json.RawMessage {
+	if len(list.Elements()) == 0 { // also a null or unknown list
 		return nil
 	}
-	var messages []json.RawMessage
-	err := validateGRPCMessages(v.ValueString())
-	if err == nil {
-		err = json.Unmarshal([]byte(v.ValueString()), &messages)
-	}
+	texts, err := validateGRPCMessages(list)
 	if err != nil {
 		diags.AddAttributeError(path.Root("request").AtName("messages"), "Invalid gRPC Streaming Configuration", err.Error())
 		return nil
 	}
+	messages := make([]json.RawMessage, len(texts))
+	for i, text := range texts {
+		if text == nil {
+			diags.AddAttributeError(path.Root("request").AtName("messages").AtListIndex(i), "Invalid gRPC Streaming Configuration", "The message is not known at apply time.")
+			return nil
+		}
+		messages[i] = json.RawMessage(*text)
+	}
 	return messages
 }
 
+// grpcMessageTexts returns the JSON text of each element of a known
+// request.messages list, nil for an element that is not known yet. A null
+// element is an error, as the API takes no null message in a sequence.
+func grpcMessageTexts(list types.List) ([]*string, error) {
+	elements := list.Elements()
+	texts := make([]*string, len(elements))
+	for i, element := range elements {
+		value, ok := element.(grpcMessageValue)
+		switch {
+		case !ok || value.IsNull():
+			return nil, fmt.Errorf("messages[%d] must be JSON, such as jsonencode({ name = \"first\" }), not null", i)
+		case !value.IsUnknown():
+			text := value.ValueString()
+			texts[i] = &text
+		}
+	}
+	return texts, nil
+}
+
 // grpcMessagesToValue converts the API representation of the request
-// messages to request.messages as jsonencode writes it: object keys sorted
-// and numbers in decimal notation without an exponent, so that an imported
-// sequence matches its configuration.
-func grpcMessagesToValue(messages []json.RawMessage) grpcMessagesValue {
-	if messages == nil {
-		return grpcMessagesValue{StringValue: types.StringNull()}
+// messages to request.messages, each message as jsonencode writes it. No
+// sequence is the empty list that request.messages defaults to.
+func grpcMessagesToValue(messages []json.RawMessage) types.List {
+	elements := make([]attr.Value, len(messages))
+	for i, message := range messages {
+		elements[i] = grpcMessageValue{StringValue: types.StringValue(grpcMessageText(message))}
 	}
-	body, _ := json.Marshal(messages)
-	if value, err := decodeGRPCMessages(string(body)); err == nil {
-		value = mapGRPCNumbers(value, func(n json.Number) any {
-			// cty, which jsonencode uses, parses numbers like this and
-			// writes them with Text('f', -1).
-			f, _, err := big.ParseFloat(string(n), 10, 512, big.ToNearestEven)
-			if err != nil {
-				return n
-			}
-			return json.Number(f.Text('f', -1))
-		})
-		body, _ = json.Marshal(value)
+	return types.ListValueMust(grpcMessageType{}, elements)
+}
+
+// grpcMessageText writes one message from the API as jsonencode writes the
+// same value: object keys sorted and numbers in decimal notation without an
+// exponent, so that an imported message matches its configuration.
+func grpcMessageText(message json.RawMessage) string {
+	value, err := decodeGRPCMessage(string(message))
+	if err != nil {
+		return string(message)
 	}
-	return grpcMessagesValue{StringValue: types.StringValue(string(body))}
+	value = mapGRPCNumbers(value, func(n json.Number) any {
+		// cty, which jsonencode uses, parses numbers like this and writes
+		// them with Text('f', -1).
+		f, _, err := big.ParseFloat(string(n), 10, 512, big.ToNearestEven)
+		if err != nil {
+			return n
+		}
+		return json.Number(f.Text('f', -1))
+	})
+	text, err := json.Marshal(value)
+	if err != nil {
+		return string(message)
+	}
+	return string(text)
 }
 
 func grpcStreamTerminationFromObject(ctx context.Context, obj types.Object, diags *diag.Diagnostics) *checkly.GRPCStreamTermination {
@@ -262,17 +300,17 @@ type grpcStreamingConfig struct {
 	mode        string
 	timeout     int64
 	message     valueState
-	messages    types.String
+	messages    types.List
 	termination *GRPCMonitorStreamTerminationModel
 }
 
 func validateGRPCStreaming(c grpcStreamingConfig) error {
-	messages := !c.messages.IsNull() && !c.messages.IsUnknown()
+	messages := len(c.messages.Elements()) > 0 // false for a null or unknown list
 	if c.mode == "HEALTH" && (messages || c.termination != nil) {
 		return errors.New("messages and stream_termination cannot be used when grpc_mode is HEALTH")
 	}
 	if messages {
-		if err := validateGRPCMessages(c.messages.ValueString()); err != nil {
+		if _, err := validateGRPCMessages(c.messages); err != nil {
 			return err
 		}
 		if c.message == valueSet {
@@ -295,22 +333,41 @@ func validateGRPCStreaming(c grpcStreamingConfig) error {
 	return nil
 }
 
-// validateGRPCMessages checks request.messages against the API's limits, and
-// rejects a number that Checkly would store rounded.
-func validateGRPCMessages(text string) error {
-	value, err := decodeGRPCMessages(text)
-	items, ok := value.([]any)
-	if err != nil || !ok || len(items) == 0 || len(items) > maxGRPCMessages || grpcMessagesSize(value) > maxGRPCMessagesLength {
-		return fmt.Errorf("messages must be a JSON array with 1 to %d messages and at most 64 KiB", maxGRPCMessages)
+// validateGRPCMessages checks a non-empty request.messages list against the
+// API's limits, and rejects a null message and a number that Checkly would
+// store rounded. It returns the JSON text of each message, nil where one is
+// not known yet. The 64 KiB limit applies to the whole sequence, so it is
+// checked once every message is known.
+func validateGRPCMessages(list types.List) ([]*string, error) {
+	texts, err := grpcMessageTexts(list)
+	if err != nil {
+		return nil, err
 	}
-	if number := inexactGRPCNumber(value); number != "" {
-		return fmt.Errorf("messages holds the number %s, which Checkly cannot store exactly, as it keeps numbers as 64-bit floating point values. Write it as a string, which JSON for protobuf accepts for 64-bit integer fields", number)
+	if len(texts) > maxGRPCMessages {
+		return nil, fmt.Errorf("messages must hold at most %d messages", maxGRPCMessages)
 	}
-	return nil
+	values := make([]any, 0, len(texts))
+	for i, text := range texts {
+		if text == nil {
+			continue
+		}
+		value, err := decodeGRPCMessage(*text)
+		if err != nil {
+			return nil, fmt.Errorf("messages[%d] must be JSON, such as jsonencode({ name = \"first\" })", i)
+		}
+		if number := inexactGRPCNumber(value); number != "" {
+			return nil, fmt.Errorf("messages[%d] holds the number %s, which Checkly cannot store exactly, as it keeps numbers as 64-bit floating point values. Write it as a string, which JSON for protobuf accepts for 64-bit integer fields", i, number)
+		}
+		values = append(values, value)
+	}
+	if len(values) == len(texts) && grpcMessagesSize(values) > maxGRPCMessagesLength {
+		return nil, errors.New("messages must be at most 64 KiB in all, written as JSON")
+	}
+	return texts, nil
 }
 
-// grpcMessagesSize returns the size of a decoded request.messages value as
-// the API measures it: the UTF-8 bytes of JavaScript's JSON.stringify, which
+// grpcMessagesSize returns the size of a decoded JSON value as the API
+// measures it: the UTF-8 bytes of JavaScript's JSON.stringify, which
 // writes <, >, &, U+2028 and U+2029 unescaped and numbers in JavaScript's
 // format.
 func grpcMessagesSize(value any) int {
@@ -321,8 +378,8 @@ func grpcMessagesSize(value any) int {
 		for _, r := range v {
 			switch r {
 			case '<', '>', '&':
-				size -= 5 // `\u003c` and the like, against one byte
-			case '\u2028', '\u2029':
+				size -= 5 // a six-byte escape, against one byte
+			case 0x2028, 0x2029:
 				size -= 3 // six bytes, against three
 			}
 		}
