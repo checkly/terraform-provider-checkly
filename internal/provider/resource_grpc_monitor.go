@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/float64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -28,7 +29,7 @@ import (
 )
 
 var grpcMonitorModeValues = allowedValues[string]{
-	{Value: "BEHAVIOR", Description: "invokes a unary method, requires `method`"},
+	{Value: "BEHAVIOR", Description: "invokes a unary or streaming method, requires `method`"},
 	{Value: "HEALTH", Description: "queries the standard gRPC health-check service, allows `service`"},
 }
 
@@ -113,6 +114,8 @@ type GRPCMonitorRequestModel struct {
 	BfbsContent       types.String `tfsdk:"bfbs_content"`
 	Method            types.String `tfsdk:"method"`
 	Message           types.String `tfsdk:"message"`
+	Messages          types.List   `tfsdk:"messages"`
+	StreamTermination types.Object `tfsdk:"stream_termination"`
 	Metadata          types.Set    `tfsdk:"metadata"`
 	Assertions        types.Set    `tfsdk:"assertions"`
 }
@@ -144,6 +147,8 @@ var grpcMonitorRequestAttrTypes = map[string]attr.Type{
 	"bfbs_content":       types.StringType,
 	"method":             types.StringType,
 	"message":            types.StringType,
+	"messages":           types.ListType{ElemType: grpcMessageType{}},
+	"stream_termination": types.ObjectType{AttrTypes: grpcMonitorStreamTerminationAttrTypes},
 	"metadata":           types.SetType{ElemType: types.ObjectType{AttrTypes: grpcMonitorMetadataAttrTypes}},
 	"assertions":         types.SetType{ElemType: types.ObjectType{AttrTypes: assertionAttrTypes}},
 }
@@ -155,7 +160,7 @@ func (r *GRPCMonitorResource) Metadata(ctx context.Context, req resource.Metadat
 func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Version:     sdkv2SchemaVersion + 1,
-		Description: "gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary method (BEHAVIOR mode).",
+		Description: "gRPC monitors allow you to monitor gRPC services, either via a health check (HEALTH mode) or by invoking a unary or streaming method (BEHAVIOR mode).",
 		Attributes: withCommonCheckAttributes(map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -188,7 +193,7 @@ func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaReq
 			"degraded_response_time": schema.Int64Attribute{
 				Optional:    true,
 				Computed:    true,
-				Default:     int64default.StaticInt64(10000),
+				Default:     int64default.StaticInt64(defaultDegradedResponseTime),
 				Description: "The response time in milliseconds where the monitor should be considered degraded. Possible values are between `1` and `180000`. Defaults to `10000`.",
 				Validators: []validator.Int64{
 					int64validator.Between(1, 180000),
@@ -197,7 +202,7 @@ func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaReq
 			"max_response_time": schema.Int64Attribute{
 				Optional:    true,
 				Computed:    true,
-				Default:     int64default.StaticInt64(20000),
+				Default:     int64default.StaticInt64(defaultMaxResponseTime),
 				Description: "The response time in milliseconds where the monitor should be considered failing. Possible values are between `1` and `180000`. Defaults to `20000`.",
 				Validators: []validator.Int64{
 					int64validator.Between(1, 180000),
@@ -333,10 +338,37 @@ func (r *GRPCMonitorResource) Schema(ctx context.Context, req resource.SchemaReq
 						Optional:    true,
 						Computed:    true,
 						Default:     stringdefault.StaticString(""),
-						Description: "The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode. Must be at most `65536` characters. Must not be set in `HEALTH` mode.",
+						Description: "The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode, for a unary or server streaming method. Must be at most `65536` characters. Must not be set in `HEALTH` mode. Can't be combined with `messages`.",
 						Validators: []validator.String{
 							utf16LengthBetween(0, 65536),
 							noNULCharacterValidator{},
+						},
+					},
+					"messages": schema.ListAttribute{
+						Optional:    true,
+						Computed:    true,
+						Default:     emptyListDefault(grpcMessageType{}),
+						ElementType: grpcMessageType{},
+						Description: "The JSON request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method, one `jsonencode(...)` per message. Must hold at most `100` messages and be at most `64` KiB in all. An empty list, the default, sends no sequence. Checkly stores numbers as 64-bit floating point values, so an integer beyond 2^53 must be written as a string, which JSON for protobuf accepts for 64-bit integer fields. Must not be set in `HEALTH` mode. Can't be combined with `message`.",
+					},
+					"stream_termination": schema.SingleNestedAttribute{
+						Optional:    true,
+						Description: "The limits that stop the reading of a server or bidirectional stream in `BEHAVIOR` mode. The first limit reached wins, and a run that stops at a limit passes unless its assertions fail. Reaching `timeout` still fails the run. Requires `duration_seconds`, `max_messages` or both. Must not be set in `HEALTH` mode.",
+						Attributes: map[string]schema.Attribute{
+							"duration_seconds": schema.Float64Attribute{
+								Optional:    true,
+								Description: "The number of seconds after which reading the stream stops. Must be greater than `0` and at most `180`. Must be below `timeout`. The time spent reading counts as response time, so keep it below `degraded_response_time` and `max_response_time`.",
+								Validators: []validator.Float64{
+									float64validator.AtMost(180),
+								},
+							},
+							"max_messages": schema.Int64Attribute{
+								Optional:    true,
+								Description: "The number of received messages after which reading the stream stops. It is an upper bound, not a minimum. Possible values are between `1` and `10000`.",
+								Validators: []validator.Int64{
+									int64validator.Between(1, 10000),
+								},
+							},
 						},
 					},
 					"metadata": schema.SetNestedAttribute{
@@ -486,6 +518,44 @@ func (r *GRPCMonitorResource) ValidateConfig(ctx context.Context, req resource.V
 			path.Root("request"),
 			"Invalid gRPC Mode Configuration",
 			err.Error(),
+		)
+	}
+
+	timeout := int64(60)
+	switch {
+	case request.Timeout.IsUnknown():
+		timeout = 0
+	case !request.Timeout.IsNull():
+		timeout = request.Timeout.ValueInt64()
+	}
+	termination := objectAs[GRPCMonitorStreamTerminationModel](ctx, request.StreamTermination, &resp.Diagnostics)
+	err = validateGRPCStreaming(grpcStreamingConfig{
+		mode:        configuredString(request.GRPCMode, "BEHAVIOR"),
+		timeout:     timeout,
+		message:     configuredState(request.Message),
+		messages:    request.Messages,
+		termination: termination,
+	})
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("request"),
+			"Invalid gRPC Streaming Configuration",
+			err.Error(),
+		)
+		return
+	}
+
+	if termination == nil || configuredString(request.GRPCMode, "BEHAVIOR") != "BEHAVIOR" {
+		return
+	}
+	var degraded, maxResponse types.Int64
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("degraded_response_time"), &degraded)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("max_response_time"), &maxResponse)...)
+	if warning := grpcStreamDurationWarning(termination.DurationSeconds, degraded, maxResponse); warning != "" {
+		resp.Diagnostics.AddAttributeWarning(
+			path.Root("request").AtName("stream_termination").AtName("duration_seconds"),
+			"gRPC Stream Duration Reaches a Response Time Limit",
+			warning,
 		)
 	}
 }
@@ -995,6 +1065,12 @@ func grpcMonitorRequestFromObject(ctx context.Context, obj types.Object, diags *
 // grpcMonitorRequestFromModel converts the request attribute model to its
 // API representation.
 func grpcMonitorRequestFromModel(ctx context.Context, model GRPCMonitorRequestModel, diags *diag.Diagnostics) checkly.GRPCRequest {
+	// ValidateConfig skips values that are unknown at plan time. In HEALTH
+	// mode the API discards a sequence or limits that become known only at
+	// apply, which would leave state and Checkly out of step.
+	if model.GRPCMode.ValueString() == string(checkly.GRPCModeHealth) && (len(model.Messages.Elements()) > 0 || !model.StreamTermination.IsNull()) {
+		diags.AddAttributeError(path.Root("request"), "Invalid gRPC Streaming Configuration", "messages and stream_termination cannot be used when grpc_mode is HEALTH")
+	}
 	config := checkly.GRPCConfig{
 		Mode:              checkly.GRPCMode(model.GRPCMode.ValueString()),
 		TLS:               model.TLS.ValueBool(),
@@ -1005,6 +1081,8 @@ func grpcMonitorRequestFromModel(ctx context.Context, model GRPCMonitorRequestMo
 		BfbsContent:       model.BfbsContent.ValueString(),
 		Method:            model.Method.ValueString(),
 		Message:           model.Message.ValueString(),
+		Messages:          grpcMessagesFromValue(model.Messages, diags),
+		StreamTermination: grpcStreamTerminationFromObject(ctx, model.StreamTermination, diags),
 		Metadata:          grpcMonitorMetadataFromSet(ctx, model.Metadata, diags),
 	}
 
@@ -1047,6 +1125,8 @@ func grpcMonitorRequestToObject(ctx context.Context, r checkly.GRPCRequest, diag
 		BfbsContent:       types.StringValue(r.GRPCConfig.BfbsContent),
 		Method:            types.StringValue(r.GRPCConfig.Method),
 		Message:           types.StringValue(r.GRPCConfig.Message),
+		Messages:          grpcMessagesToValue(r.GRPCConfig.Messages),
+		StreamTermination: grpcStreamTerminationToObject(ctx, r.GRPCConfig.StreamTermination, diags),
 		Metadata:          grpcMonitorMetadataToSet(ctx, r.GRPCConfig.Metadata, diags),
 		Assertions:        assertionsToSet(ctx, r.Assertions, diags),
 	})
