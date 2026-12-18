@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -361,5 +362,31 @@ func TestGRPCMonitorRequestFromModelRejectsStreamingInHealthMode(t *testing.T) {
 				t.Fatal("HEALTH mode with streaming settings converted without an error")
 			}
 		})
+	}
+}
+
+// TestGRPCMessagesToValueMatchesTerraformExport pins what the provider reads
+// back for a message sequence holding hard cases: unusual keys, escapes, lone
+// surrogates and numbers JavaScript writes in exponent form. testdata holds
+// the API's JSON (api.json) and the expected value of request.messages
+// (read.json). Checkly's Terraform export pins the same pair, as the string
+// that jsonencode makes of the HCL it writes, so that an exported monitor
+// plans no change after import.
+func TestGRPCMessagesToValueMatchesTerraformExport(t *testing.T) {
+	t.Parallel()
+	api, err := os.ReadFile("testdata/grpc-messages/api.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/grpc-messages/read.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []json.RawMessage
+	if err := json.Unmarshal(api, &messages); err != nil {
+		t.Fatal(err)
+	}
+	if got := grpcMessagesToValue(messages).ValueString(); got != string(want) {
+		t.Errorf("grpcMessagesToValue =\n%s\nwant\n%s", got, want)
 	}
 }
