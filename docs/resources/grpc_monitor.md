@@ -166,15 +166,15 @@ Optional:
 - `encoding` (String) The wire encoding used in `BEHAVIOR` mode. Possible values are `PROTOBUF` and `FLATBUFFERS`. Defaults to `PROTOBUF`.
 - `grpc_mode` (String) The gRPC monitoring mode. Possible values are `BEHAVIOR` (invokes a unary or streaming method, requires `method`) and `HEALTH` (queries the standard gRPC health-check service, allows `service`). Defaults to `BEHAVIOR`.
 - `ip_family` (String) The IP family to use when executing the gRPC check. Possible values are `IPv4` and `IPv6`. Defaults to `IPv4`.
-- `message` (String) The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode. Must be at most `65536` characters. Must not be set in `HEALTH` mode. Can't be combined with `messages`.
-- `messages` (String) The JSON-encoded array of request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method. Use `jsonencode([...])`. Must contain between `1` and `100` messages and be at most `64` KiB. Must not be set in `HEALTH` mode. Can't be combined with `message`.
+- `message` (String) The JSON request message sent as the gRPC call payload in `BEHAVIOR` mode, for a unary or server streaming method. Must be at most `65536` characters. Must not be set in `HEALTH` mode. Can't be combined with `messages`.
+- `messages` (String) The JSON-encoded array of request messages that `BEHAVIOR` mode sends, in order, to a client or bidirectional streaming method. Use `jsonencode([...])`. Must contain between `1` and `100` messages and be at most `64` KiB. Checkly stores numbers as 64-bit floating point values, so an integer beyond 2^53 must be written as a string, which JSON for protobuf accepts for 64-bit integer fields. Must not be set in `HEALTH` mode. Can't be combined with `message`.
 - `metadata` (Attributes Set) gRPC metadata (request headers) sent with the call. Must contain at most `50` elements. (see [below for nested schema](#nestedatt--request--metadata))
 - `method` (String) The fully-qualified gRPC method to invoke in `BEHAVIOR` mode (e.g. `package.Service/Method`). Required in `BEHAVIOR` mode; must not be set in `HEALTH` mode.
 - `proto_content` (String) The inline `.proto` file source used when `service_definition = "PROTO_FILE"` in `BEHAVIOR` mode, where it is required. Must be at most `102400` characters. Must not be set in `HEALTH` mode or when `encoding = "FLATBUFFERS"`.
 - `service` (String) The service name to query in `HEALTH` mode. An empty value queries overall server health. Must not be set in `BEHAVIOR` mode.
 - `service_definition` (String) How the service definition is resolved in `BEHAVIOR` mode. Possible values are `REFLECTION` (uses server reflection) and `PROTO_FILE` (uses the inline `proto_content`, which it requires). Defaults to `REFLECTION`. Must not be set when `encoding = "FLATBUFFERS"`, and must not be `PROTO_FILE` in `HEALTH` mode.
 - `skip_ssl` (Boolean) Whether to skip SSL certificate validation when `tls` is enabled. Defaults to `false`.
-- `stream_termination` (Attributes) The limits that complete the observation of a server or bidirectional stream in `BEHAVIOR` mode. The first limit reached wins, and `timeout` remains a failure deadline. Requires `duration_seconds`, `max_messages` or both. Must not be set in `HEALTH` mode. (see [below for nested schema](#nestedatt--request--stream_termination))
+- `stream_termination` (Attributes) The limits that stop the reading of a server or bidirectional stream in `BEHAVIOR` mode. The first limit reached wins, and a run that stops at a limit passes unless its assertions fail. Reaching `timeout` still fails the run. Requires `duration_seconds`, `max_messages` or both. Must not be set in `HEALTH` mode. (see [below for nested schema](#nestedatt--request--stream_termination))
 - `timeout` (Number) The number of seconds to wait for the gRPC call to complete before timing out. Possible values are between `1` and `180`. Defaults to `60`.
 - `tls` (Boolean) Whether to use a TLS-encrypted connection to the gRPC server. Defaults to `true`.
 
@@ -209,8 +209,8 @@ Optional:
 
 Optional:
 
-- `duration_seconds` (Number) The number of seconds after which observation completes. Must be greater than `0` and at most `180`. Must be below `timeout`.
-- `max_messages` (Number) The number of received messages after which observation completes. It is an upper bound, not a minimum. Possible values are between `1` and `10000`.
+- `duration_seconds` (Number) The number of seconds after which reading the stream stops. Must be greater than `0` and at most `180`. Must be below `timeout`. The time spent reading counts as response time, so keep it below `degraded_response_time` and `max_response_time`.
+- `max_messages` (Number) The number of received messages after which reading the stream stops. It is an upper bound, not a minimum. Possible values are between `1` and `10000`.
 
 
 
@@ -309,20 +309,43 @@ terraform import checkly_grpc_monitor.example 3ffee447-5c86-4c56-b95a-2e1b4d1a12
 
 ## Streaming RPCs
 
-Client and bidirectional streaming use an ordered `messages` sequence, encoded with `jsonencode`, instead of `message`. The schema defines RPC cardinality; the sequence is separate configuration. The check sends each message once, then closes its sending side. Up to 100 messages and 64 KiB of JSON are supported.
+Client streaming and bidirectional streaming methods take `messages`, a JSON array of request messages written with `jsonencode`, instead of `message`. Unary and server streaming methods take `message`. The two cannot be combined. Pick by the request type in the `.proto` definition: with the `stream` keyword, as in `rpc Chat (stream Request) returns (stream Reply)` or `rpc Upload (stream Request) returns (Reply)`, use `messages`; without it, use `message`. The provider cannot check this, so the wrong one applies and every run fails.
 
 ```terraform
-# Inside request, for a bidirectional method:
-messages = jsonencode([{ name = "first" }, { name = "second" }])
-stream_termination = {
-  duration_seconds = 10
-  max_messages     = 5
+resource "checkly_grpc_monitor" "chat" {
+  name                   = "Chat stream"
+  frequency              = 5
+  locations              = ["eu-west-1"]
+  degraded_response_time = 15000
+  max_response_time      = 20000
+
+  request = {
+    host   = "grpc.example.com"
+    port   = 443
+    method = "example.Chat/Exchange"
+
+    messages = jsonencode([{ name = "first" }, { name = "second" }])
+    stream_termination = {
+      duration_seconds = 10
+      max_messages     = 5
+    }
+
+    assertions = [{
+      source     = "GRPC_RESPONSE"
+      property   = "$.length"
+      comparison = "GREATER_THAN"
+      target     = "0"
+    }]
+  }
 }
 ```
 
-For server and bidirectional streams, either or both termination criteria are optional. The first reached completes observation; an earlier server close can also complete it. `max_messages` counts received responses and is an upper bound, not a minimum. The duration must be below the request timeout. Client streaming receives one response and does not accept observation limits. Unary and server-streaming methods use the single `message` field.
-
-Intentional duration/count completion passes by default and records gRPC `CANCELLED`, because Checkly has not observed the server's final status. An explicit `GRPC_STATUS_CODE = 0` assertion fails on intentional completion. Deadlines and receive-size limits fail the check. Client-streaming responses are one JSON value; server/bidirectional responses are arrays, supporting assertions such as `$[0].status`. Interactive conversations whose next request depends on a response require scripting.
+- `messages` holds 1 to 100 messages of at most 64 KiB in total. Checkly sends each message once, in order, then closes its side of the stream, so a message cannot depend on an earlier response. Checkly stores numbers as 64-bit floating point values, so write an integer beyond 2^53, such as a 64-bit ID, as a string, which JSON for protobuf accepts.
+- `stream_termination` stops reading a server or bidirectional stream at whichever limit is reached first. Set it for a stream the server does not end; without it, the check reads until the server ends the stream or `timeout` is reached, which fails the check. Client streaming methods do not accept it. `max_messages` counts received messages and is an upper bound, not a minimum.
+- The time spent reading a stream counts as response time. Set `degraded_response_time` and `max_response_time` above `duration_seconds`, or every run that reads for the full duration is degraded or fails. The provider warns when `duration_seconds` reaches either of them.
+- The response of a server or bidirectional stream is an array of the received messages, so assertions select from it with paths such as `$[0].status`. The response of a client streaming method is a single message.
+- A stream that sends no messages does not fail the check unless an assertion checks the messages. To require them, assert on their number, as the `$.length` assertion above does.
+- Stopping at a limit is not a failure, and reports gRPC status `1` (`CANCELLED`). A `GRPC_STATUS_CODE` assertion for `0` fails such a run.
 
 ## Assertion Reference
 
