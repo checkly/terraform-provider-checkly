@@ -571,14 +571,15 @@ func (v sslMonitorClientCertificateValidator) ValidateObject(ctx context.Context
 	if mode.IsUnknown() || id.IsUnknown() {
 		return
 	}
+	m := checkly.SSLClientCertificateMode(mode.ValueString())
 	switch {
-	case mode.ValueString() == "explicit" && id.ValueString() == "":
+	case m == checkly.SSLClientCertificateModeExplicit && id.ValueString() == "":
 		resp.Diagnostics.AddAttributeError(
 			req.Path.AtName("client_certificate_id"),
 			"Missing Client Certificate ID",
 			`request.client_certificate.client_certificate_id is required when request.client_certificate.mode is "explicit".`,
 		)
-	case mode.ValueString() == "none" && id.ValueString() != "":
+	case m == checkly.SSLClientCertificateModeNone && id.ValueString() != "":
 		resp.Diagnostics.AddAttributeError(
 			req.Path.AtName("client_certificate_id"),
 			"Unexpected Client Certificate ID",
