@@ -293,7 +293,7 @@ func (r *ICMPMonitorResource) Create(ctx context.Context, req resource.CreateReq
 
 	result, err := r.client.CreateICMPMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create ICMP Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create ICMP Monitor", err)
 		return
 	}
 
@@ -352,7 +352,7 @@ func (r *ICMPMonitorResource) Update(ctx context.Context, req resource.UpdateReq
 
 	result, err := r.client.UpdateICMPMonitor(apiCtx, monitor.ID, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update ICMP Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update ICMP Monitor", err)
 		return
 	}
 

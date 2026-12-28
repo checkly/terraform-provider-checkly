@@ -197,7 +197,7 @@ func (r *APICheckResource) Create(ctx context.Context, req resource.CreateReques
 
 	result, err := r.client.CreateAPICheck(apiCtx, check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create API Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create API Check", err)
 		return
 	}
 
@@ -250,7 +250,7 @@ func (r *APICheckResource) Update(ctx context.Context, req resource.UpdateReques
 
 	result, err := r.client.UpdateAPICheck(apiCtx, check.ID, check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update API Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update API Check", err)
 		return
 	}
 

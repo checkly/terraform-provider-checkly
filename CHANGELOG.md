@@ -8,6 +8,12 @@ Releases from v1.6.7 through v1.32.0 are described in their
 [GitHub release notes](https://github.com/checkly/terraform-provider-checkly/releases)
 instead of this file.
 
+## Unreleased
+
+### Changed
+
+- When the account's plan refuses a check or monitor on apply, the error is on the attribute to change and says what to change it to, above the message of the Checkly API. This covers `frequency`, `frequency_offset`, `locations`, `run_parallel` and `retry_strategy`. When the check group of the check or monitor sets the refused value, the error is on `group_id`. `terraform plan` is unchanged.
+
 ## [v2.2.0](https://github.com/checkly/terraform-provider-checkly/releases/tag/v2.2.0) - 2026-12-18
 
 ### Added

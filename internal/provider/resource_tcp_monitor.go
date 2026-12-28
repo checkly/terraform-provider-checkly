@@ -300,7 +300,7 @@ func (r *TCPMonitorResource) Create(ctx context.Context, req resource.CreateRequ
 
 	result, err := r.client.CreateTCPMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create TCP Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create TCP Monitor", err)
 		return
 	}
 
@@ -360,7 +360,7 @@ func (r *TCPMonitorResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	result, err := r.client.UpdateTCPMonitor(apiCtx, plan.ID.ValueString(), monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update TCP Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update TCP Monitor", err)
 		return
 	}
 

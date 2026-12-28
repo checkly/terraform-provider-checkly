@@ -406,7 +406,7 @@ func (r *CheckResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create Check", err)
 		return
 	}
 
@@ -470,7 +470,7 @@ func (r *CheckResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update Check", err)
 		return
 	}
 

@@ -147,7 +147,7 @@ func (r *MultistepCheckResource) Create(ctx context.Context, req resource.Create
 
 	result, err := r.client.CreateMultiStepCheck(apiCtx, check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create Multi-step Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create Multi-step Check", err)
 		return
 	}
 
@@ -206,7 +206,7 @@ func (r *MultistepCheckResource) Update(ctx context.Context, req resource.Update
 
 	result, err := r.client.UpdateMultiStepCheck(apiCtx, check.ID, check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update Multi-step Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update Multi-step Check", err)
 		return
 	}
 
