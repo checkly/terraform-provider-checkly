@@ -146,7 +146,7 @@ func (r *BrowserCheckResource) Create(ctx context.Context, req resource.CreateRe
 
 	result, err := r.client.CreateBrowserCheck(apiCtx, check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create Browser Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create Browser Check", err)
 		return
 	}
 
@@ -200,7 +200,7 @@ func (r *BrowserCheckResource) Update(ctx context.Context, req resource.UpdateRe
 
 	result, err := r.client.UpdateBrowserCheck(apiCtx, check.ID, check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update Browser Check", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update Browser Check", err)
 		return
 	}
 

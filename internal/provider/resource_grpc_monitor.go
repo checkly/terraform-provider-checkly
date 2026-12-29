@@ -858,7 +858,7 @@ func (r *GRPCMonitorResource) Create(ctx context.Context, req resource.CreateReq
 
 	result, err := r.client.CreateGRPCMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create gRPC Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create gRPC Monitor", err)
 		return
 	}
 
@@ -918,7 +918,7 @@ func (r *GRPCMonitorResource) Update(ctx context.Context, req resource.UpdateReq
 
 	result, err := r.client.UpdateGRPCMonitor(apiCtx, plan.ID.ValueString(), monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update gRPC Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update gRPC Monitor", err)
 		return
 	}
 

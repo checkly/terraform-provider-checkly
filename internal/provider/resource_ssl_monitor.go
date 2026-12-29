@@ -627,7 +627,7 @@ func (r *SSLMonitorResource) Create(ctx context.Context, req resource.CreateRequ
 
 	result, err := r.client.CreateSSLMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create SSL Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create SSL Monitor", err)
 		return
 	}
 
@@ -687,7 +687,7 @@ func (r *SSLMonitorResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	result, err := r.client.UpdateSSLMonitor(apiCtx, plan.ID.ValueString(), monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update SSL Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update SSL Monitor", err)
 		return
 	}
 

@@ -338,7 +338,7 @@ func (r *DNSMonitorResource) Create(ctx context.Context, req resource.CreateRequ
 
 	result, err := r.client.CreateDNSMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create DNS Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create DNS Monitor", err)
 		return
 	}
 
@@ -397,7 +397,7 @@ func (r *DNSMonitorResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	result, err := r.client.UpdateDNSMonitor(apiCtx, monitor.ID, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update DNS Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update DNS Monitor", err)
 		return
 	}
 

@@ -290,7 +290,7 @@ func (r *URLMonitorResource) Create(ctx context.Context, req resource.CreateRequ
 
 	result, err := r.client.CreateURLMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create URL Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create URL Monitor", err)
 		return
 	}
 
@@ -349,7 +349,7 @@ func (r *URLMonitorResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	result, err := r.client.UpdateURLMonitor(apiCtx, monitor.ID, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update URL Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update URL Monitor", err)
 		return
 	}
 

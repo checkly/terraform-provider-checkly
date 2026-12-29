@@ -499,7 +499,7 @@ func (r *PlaywrightCheckSuiteResource) Create(ctx context.Context, req resource.
 
 	newCheck, err := r.client.CreatePlaywrightCheck(apiCtx, *check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create Playwright Check Suite", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create Playwright Check Suite", err)
 		return
 	}
 
@@ -560,7 +560,7 @@ func (r *PlaywrightCheckSuiteResource) Update(ctx context.Context, req resource.
 
 	updatedCheck, err := r.client.UpdatePlaywrightCheck(apiCtx, plan.ID.ValueString(), *check)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update Playwright Check Suite", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update Playwright Check Suite", err)
 		return
 	}
 

@@ -403,7 +403,7 @@ func (r *TracerouteMonitorResource) Create(ctx context.Context, req resource.Cre
 
 	result, err := r.client.CreateTracerouteMonitor(apiCtx, monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Create Traceroute Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Create Traceroute Monitor", err)
 		return
 	}
 
@@ -463,7 +463,7 @@ func (r *TracerouteMonitorResource) Update(ctx context.Context, req resource.Upd
 
 	result, err := r.client.UpdateTracerouteMonitor(apiCtx, plan.ID.ValueString(), monitor)
 	if err != nil {
-		addAPIError(&resp.Diagnostics, "Unable to Update Traceroute Monitor", err)
+		addCheckWriteError(ctx, &resp.Diagnostics, req.Plan, "Unable to Update Traceroute Monitor", err)
 		return
 	}
 
